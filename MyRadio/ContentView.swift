@@ -133,7 +133,8 @@ private struct MyRadioHTMLView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, AVSpeechSynthesizerDelegate, UNUserNotificationCenterDelegate {
         weak var web: WKWebView?
-        private let speech = AVSpeechSynthesizer()
+        private var speech = AVSpeechSynthesizer()
+        private var speechStarted = false
         private var cachedJapaneseVoices: [AVSpeechSynthesisVoice]?
         private var audioSessionReady = false
         private let music = RadioMusicPlayer()
@@ -553,8 +554,6 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             line.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, Float(0.42 * min(1.0, max(0.9, speed)))))
             // A short breath between paragraphs keeps a calm, conversational cadence.
             line.postUtteranceDelay = 0.32
-            // Leave room for the opening tune or the topic-change chime.
-            line.preUtteranceDelay = max(0, min(6, (payload["delay"] as? Double) ?? 0))
             guard prepareSpeechAudioSession() else {
                 sendAIJavaScript("radioSpeechError", data: [
                     "id": id,
@@ -564,7 +563,59 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             }
             currentID = id
             currentUtterance = line
+            if AVAudioSession.sharedInstance().outputVolume < 0.01 {
+                sendAIJavaScript("radioVolumeNotice", data: [:])
+            }
+            // Leave room for the opening tune or the topic-change chime. The wait is
+            // kept outside the speech engine, which receives a plain utterance.
+            let delay = max(0, min(6, (payload["delay"] as? Double) ?? 0))
+            if delay == 0 { start(line, id: id, attempt: 0); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.start(line, id: id, attempt: 0)
+            }
+        }
+
+        // If the engine never reports a start, rebuild it and use the standard
+        // Japanese voice. The last attempt also stops the music.
+        private func start(_ line: AVSpeechUtterance, id: Int, attempt: Int) {
+            guard currentID == id, line === currentUtterance else { return }
+            speechStarted = false
             speech.speak(line)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                guard let self = self, self.currentID == id, line === self.currentUtterance,
+                      !self.speechStarted else { return }
+                NSLog("MyRadio speech did not start (attempt %d)", attempt)
+                self.currentUtterance = nil
+                self.speech.delegate = nil
+                self.speech.stopSpeaking(at: .immediate)
+                self.speech = AVSpeechSynthesizer()
+                self.speech.delegate = self
+                guard attempt < 2 else {
+                    self.currentID = nil
+                    self.music.stop()
+                    self.sendAIJavaScript("radioSpeechError", data: [
+                        "id": id,
+                        "message": "声を出せませんでした。iPhoneを再起動してから、もう一度お試しください。"
+                    ])
+                    return
+                }
+                if attempt == 1 { self.music.stop() }
+                self.audioSessionReady = false
+                _ = self.prepareSpeechAudioSession()
+                let retry = AVSpeechUtterance(string: line.speechString)
+                retry.voice = AVSpeechSynthesisVoice(language: "ja-JP")
+                retry.rate = line.rate
+                retry.postUtteranceDelay = line.postUtteranceDelay
+                self.currentUtterance = retry
+                self.start(retry, id: id, attempt: attempt + 1)
+            }
+        }
+
+        func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, utterance === self.currentUtterance else { return }
+                self.speechStarted = true
+            }
         }
 
         func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
@@ -1005,6 +1056,10 @@ function cancelSpeech(){
   if("speechSynthesis" in window)speechSynthesis.cancel();
   if(hasNative())sendNative({type:"cancel"});
 }
+window.radioVolumeNotice=function(){
+ const p=document.createElement('p');p.className='note';p.textContent='🔇 iPhoneの音量が0になっています。横のボタンで音量を上げてください。';
+ $('logcard').hidden=false;$('log').prepend(p);
+};
 window.radioNativeVoices=function(list){window.nativeRadioVoiceList=list; if(typeof fillDev==="function")fillDev()};
 function renderTopics(){$("topics").innerHTML="";for(const k in TOPICS){const b=document.createElement("button");b.className="chip"+(sel.has(k)?" on":"");b.textContent=TOPICS[k].e+" "+TOPICS[k].n;b.onclick=()=>{sel.has(k)?sel.delete(k):sel.add(k);save();renderTopics()};$("topics").appendChild(b)}}
 function renderVoices(){$("voices").innerHTML="";STYLES.forEach(s=>{const b=document.createElement("button");b.className="chip"+(s.id===styleId?" on":"");b.textContent=s.n;b.onclick=()=>{styleId=s.id;save();renderVoices();speakOne("こんにちは。この声でお届けします。")};$("voices").appendChild(b)})}

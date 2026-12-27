@@ -101,4 +101,40 @@ final class RadioPlaybackTests: XCTestCase, WKNavigationDelegate, WKScriptMessag
         """)
         XCTAssertTrue(spoken.first?.contains("しゅうさん") == true)
     }
+
+    // Uses the running app itself: real page, real native bridge, real speech engine
+    // and music together. Word progress only arrives when the engine is speaking.
+    func testRealSpeechEngineSpeaksWithMusic() async throws {
+        func find(_ view: UIView) -> WKWebView? {
+            if let web = view as? WKWebView { return web }
+            for child in view.subviews { if let web = find(child) { return web } }
+            return nil
+        }
+        var app: WKWebView?
+        for _ in 0..<60 {
+            app = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }.compactMap { find($0) }.first
+            if let app = app, !app.isLoading,
+               (try? await app.evaluateJavaScript("typeof startRadio")) as? String == "function" { break }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        let page = try XCTUnwrap(app)
+        _ = try await page.evaluateJavaScript("""
+        window.__t0=Date.now();window.__ev=[];
+        const __p=window.radioSpeechProgress,__e=window.radioSpeechError;
+        window.radioSpeechProgress=function(id,a,b){if(!(a===0&&b===1))__ev.push([Date.now()-__t0,id,a]);__p(id,a,b)};
+        window.radioSpeechError=function(r){__ev.push(['error',r.message]);__e(r)};
+        document.getElementById('play').click(); true
+        """)
+        var events = ""
+        for _ in 0..<30 {
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            events = try await page.evaluateJavaScript("JSON.stringify(__ev)") as? String ?? ""
+            if events.components(separatedBy: "[").count > 6 { break }
+        }
+        print("REAL SPEECH EVENTS", events)
+        _ = try await page.evaluateJavaScript("stopRadio(); true")
+        XCTAssertFalse(events.contains("error"), events)
+        XCTAssertGreaterThan(events.components(separatedBy: "[").count, 6, "No word progress: " + events)
+    }
 }
