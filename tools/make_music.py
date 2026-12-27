@@ -66,3 +66,18 @@ for at,r,c in [(0,41,[57,60,64,67]),(1.5,43,[57,59,65,67]),(3,36,[55,60,64,71])]
     put(x,at*b,bass(r,1.3*b,.28))
 for q,n in [(0,76),(.5,79),(1.5,77),(2,74),(3,72),(3.5,79),(4,84)]: put(x,q*b,bell(n,b,.15))
 save('radio_ending.wav',tail(x,2.5),.6)
+
+# ツッコミの太鼓（ドン・ドン・シャン）
+def drum(m0,d,v):
+    t=np.arange(int(d*SR))/SR; return v*np.sin(2*np.pi*(f(m0)*t+14*(1-np.exp(-t*18))/18*3))*np.exp(-t*14)
+def cymbal(v):
+    n=int(.6*SR); return v*np.diff(np.diff(rng.standard_normal(n+2)))*np.exp(-np.arange(n)/SR*8)
+x=np.zeros(int(1.0*SR)); put(x,0,drum(50,.3,.6)); put(x,.13,drum(45,.3,.6)); put(x,.30,cymbal(.10))
+save('radio_rim.wav',tail(x,.2),.5)
+# クイズの出題音と正解音
+x=np.zeros(int(1.4*SR))
+for i,n in enumerate([67,72,76,79]): put(x,i*.09,bell(n,.4,.2))
+put(x,.42,bell(84,.6,.25)); save('radio_quiz.wav',tail(x,.6),.5)
+x=np.zeros(int(1.2*SR))
+for q,n in [(0,88),(.16,84),(.36,88),(.52,84)]: put(x,q,bell(n,.4,.22))
+save('radio_correct.wav',tail(x,.5),.5)

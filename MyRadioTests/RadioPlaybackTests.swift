@@ -43,6 +43,7 @@ final class RadioPlaybackTests: XCTestCase, WKNavigationDelegate, WKScriptMessag
             callback = "window.radioHistorySaved({id:\(id),ok:true})"
         case "aiStatus": callback = "window.radioAIStatus({available:false,message:'unavailable'})"
         case "dailyLookup": callback = "window.radioDailyDidFinish({id:\(id),ok:false})"
+        case "dayLookup": callback = "window.radioDayDidFinish({id:\(id),ok:false})"
         case "newsLookup": callback = "window.radioNewsDidFinish({id:\(id),ok:false})"
         case "speak":
             let text = payload["text"] as? String ?? ""
@@ -87,7 +88,7 @@ final class RadioPlaybackTests: XCTestCase, WKNavigationDelegate, WKScriptMessag
     }
 
     func testOriginalMusicIsBundled() throws {
-        for name in ["opening", "bgm", "change", "ending"] {
+        for name in ["opening", "bgm", "change", "ending", "rim", "quiz", "correct"] {
             XCTAssertNotNil(Bundle.main.url(forResource: "radio_" + name, withExtension: "wav"), name)
         }
     }
@@ -136,5 +137,34 @@ final class RadioPlaybackTests: XCTestCase, WKNavigationDelegate, WKScriptMessag
         _ = try await page.evaluateJavaScript("stopRadio(); true")
         XCTAssertFalse(events.contains("error"), events)
         XCTAssertGreaterThan(events.components(separatedBy: "[").count, 6, "No word progress: " + events)
+    }
+
+    // Prints what today's real sources turn into. Network trouble is not a failure.
+    func testShowWithTodaysRealSources() async throws {
+        func find(_ view: UIView) -> WKWebView? {
+            if let web = view as? WKWebView { return web }
+            for child in view.subviews { if let web = find(child) { return web } }
+            return nil
+        }
+        let page = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }.compactMap { find($0) }.first)
+        _ = try await page.evaluateJavaScript("""
+        window.__real='';
+        Promise.all([fetchDayPage(),fetchNews('',2).catch(e=>({items:[],error:String(e)})),fetchNews('ゲーム',2).catch(e=>({items:[]}))]).then(([day,top,game])=>{
+          const out=['DAY chars '+day.length+' events '+parseDayEvents(day).length,'HEAD '+day.slice(0,300).replace(/\\n/g,' / ')];
+          const d=dayItem(day);if(d)out.push(...d.lines.map(l=>l.who+': '+l.text));
+          out.push('TOP '+top.items.length+' GAME '+game.items.length);
+          for(const n of top.items.slice(0,40))out.push(newsKind(headline(n)).kind+' | '+dayName(n.publishedAt)+' | '+headline(n));
+          chooseNews([top.items,game.items]).map((n,i)=>newsItem(n,i===0)).forEach(x=>out.push('--- '+x.newsKind,...x.lines.map(l=>l.who+': '+l.text)));
+          window.__real=out.join('\\n')||'empty';
+        }).catch(e=>{window.__real='failed '+e}); true
+        """)
+        var text = ""
+        for _ in 0..<40 where text.isEmpty {
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            text = try await page.evaluateJavaScript("window.__real") as? String ?? ""
+        }
+        text.components(separatedBy: "\n").forEach { print("REALSHOW", $0) }
+        XCTAssertFalse(text.hasPrefix("failed"), text)
     }
 }
