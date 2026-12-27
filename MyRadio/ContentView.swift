@@ -553,7 +553,12 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             if #available(iOS 26.0, *) {
                 Task { @MainActor [weak self] in
                     do {
-                        let script = kind == "talk" ? try await RadioEditorialAI.talk(headline: title, publisher: publisher) : try await RadioEditorialAI.create(kind: kind, title: title, source: source, publisher: publisher, angle: String((payload["angle"] as? String ?? "背景").prefix(120)), previous: String((payload["previous"] as? String ?? "なし").prefix(1200)))
+                        let script: String
+                        if kind == "talk" {
+                            script = try await RadioEditorialAI.talk(headline: title, publisher: publisher)
+                        } else {
+                            script = try await RadioEditorialAI.create(kind: kind, title: title, source: source, publisher: publisher, angle: String((payload["angle"] as? String ?? "背景").prefix(120)), previous: String((payload["previous"] as? String ?? "なし").prefix(1200)))
+                        }
                         self?.sendAIJavaScript("radioAICompleted", data: ["id":id,"ok":true,"text":script])
                     } catch {
                         self?.sendAIJavaScript("radioAICompleted", data: ["id":id,"ok":false,"message":"端末内AIの原稿生成ができませんでした。通常の読み上げに切り替えます。"])
