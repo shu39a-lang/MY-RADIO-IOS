@@ -47,6 +47,16 @@ jobs:
         run: |
           DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for devices in d["devices"].values() for x in devices if x["name"].startswith("iPhone")))')
           xcodebuild -project MyRadio.xcodeproj -scheme MyRadio -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE_ID" CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES -parallel-testing-enabled NO test
+      - name: Explain a failed test session
+        if: failure()
+        run: |
+          B=$(ls -td ~/Library/Developer/Xcode/DerivedData/MyRadio-*/Logs/Test/*.xcresult | head -1)
+          xcrun xcresulttool get test-results summary --path "$B" | head -60 || true
+          xcrun xcresulttool get log --type action --path "$B" 2>/dev/null | head -c 6000 || true
+          ls -t ~/Library/Logs/DiagnosticReports | head -8
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/MyRadio*.ips 2>/dev/null | head -1); do head -c 6000 "$f"; done
+          D=$(xcrun simctl list devices booted -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((x["udid"] for v in d["devices"].values() for x in v),""))')
+          [ -n "$D" ] && xcrun simctl spawn "$D" log show --last 6m --style compact --predicate 'eventMessage CONTAINS "jp.myradio.personal" AND (messageType == error OR messageType == fault)' | tail -25 | cut -c1-500 || true
       - name: Test playback in iPad WebKit
         run: |
           DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys,re; d=json.load(sys.stdin)["devices"]; runtimes=sorted(d,key=lambda s:tuple(map(int,re.findall(r"[0-9]+",s))),reverse=True); candidates=[x for runtime in runtimes for x in d[runtime] if x["name"].startswith("iPad")]; print(next((x["udid"] for x in candidates if "Air" in x["name"]),candidates[0]["udid"]))')
