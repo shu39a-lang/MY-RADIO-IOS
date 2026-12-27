@@ -21,6 +21,13 @@ jobs:
       - name: Build iPhone app
         run: |
           xcodebuild -project MyRadio.xcodeproj -scheme MyRadio -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - name: Verify app version
+        run: |
+          EXPECTED=$(sed -n "s/.*MARKETING_VERSION: '\(.*\)'/\1/p" project.yml)
+          APP=$(find ~/Library/Developer/Xcode/DerivedData -path '*Debug-iphonesimulator/MyRadio.app' | head -1)
+          ACTUAL=$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")
+          echo "expected $EXPECTED actual $ACTUAL"
+          test "$EXPECTED" = "$ACTUAL"
       - name: Test playback in iOS WebKit
         run: |
           DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for devices in d["devices"].values() for x in devices if x["name"].startswith("iPhone")))')

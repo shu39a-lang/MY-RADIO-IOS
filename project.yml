@@ -32,6 +32,8 @@ targets:
     info:
       path: MyRadio/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleURLTypes:
           - CFBundleURLSchemes: [myradio]
             CFBundleURLName: jp.myradio.personal
