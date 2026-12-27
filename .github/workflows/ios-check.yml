@@ -17,7 +17,10 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Fetch voice files
-        run: bash tools/fetch_voice.sh
+        run: |
+          bash tools/fetch_voice.sh
+          # The simulator slices ship with a stale signature; tests load them directly.
+          for f in Vendor/*.xcframework/ios-arm64_x86_64-simulator/*.framework; do codesign --force --sign - "$f"; codesign --verify "$f"; done
       - name: Generate project
         run: xcodegen generate
       - name: Build iPhone app
