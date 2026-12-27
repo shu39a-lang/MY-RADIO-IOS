@@ -8,6 +8,7 @@ workflows:
     scripts:
       - name: Generate Xcode project
         script: |
+          bash tools/fetch_voice.sh
           brew install xcodegen
           xcodegen generate
       - name: Compile simulator app
@@ -28,6 +29,7 @@ workflows:
     scripts:
       - name: Generate Xcode project
         script: |
+          bash tools/fetch_voice.sh
           brew install xcodegen
           python3 - <<'PY'
           import os

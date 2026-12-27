@@ -10,3 +10,4 @@ node_modules/
 *.p8
 *.p12
 *.mobileprovision
+Vendor/

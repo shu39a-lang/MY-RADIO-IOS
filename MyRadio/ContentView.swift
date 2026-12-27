@@ -147,10 +147,12 @@ private struct MyRadioHTMLView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, AVSpeechSynthesizerDelegate, UNUserNotificationCenterDelegate {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate, UNUserNotificationCenterDelegate {
         weak var web: WKWebView?
         private var speech = AVSpeechSynthesizer()
         private var speechStarted = false
+        private var voicePlayer: AVAudioPlayer?
+        private var voiceTimer: Timer?
         private var cachedJapaneseVoices: [AVSpeechSynthesisVoice]?
         private var audioSessionReady = false
         private let music = RadioMusicPlayer()
@@ -163,6 +165,7 @@ private struct MyRadioHTMLView: UIViewRepresentable {
         private var alarmTask: Task<Void, Never>?
         override init() {
             super.init(); speech.delegate = self
+            NeuralVoice.shared.warmUp()
             NotificationCenter.default.addObserver(self, selector: #selector(launchAlarmRadio), name: Notification.Name("RadioAlarmLaunch"), object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(launchAlarmRadio), name: UIApplication.didBecomeActiveNotification, object: nil)
             // A previously active iPad audio session may become inactive after
@@ -179,8 +182,9 @@ private struct MyRadioHTMLView: UIViewRepresentable {
                   let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let self = self, self.speech.isSpeaking, !self.speech.isPaused,
+                guard let self = self, self.voicePlayer != nil || (self.speech.isSpeaking && !self.speech.isPaused),
                       self.prepareSpeechAudioSession() else { return }
+                self.voicePlayer?.play()
                 self.music.resumeBackground()
             }
         }
@@ -230,11 +234,18 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             switch type {
             case "speak":
                 guard let text = payload["text"] as? String, let id = payload["id"] as? Int else { return }
-                speak(text, id: id, payload: payload)
+                if let neural = payload["neural"] as? [String: Any], let line = NeuralVoice.Line(neural) {
+                    speakNeural(line, text: text, id: id, payload: payload)
+                } else {
+                    speak(text, id: id, payload: payload)
+                }
             case "cancel":
                 currentID = nil
                 currentUtterance = nil
+                stopNeuralVoice()
                 speech.stopSpeaking(at: .immediate)
+            case "voicePrepare":
+                NeuralVoice.shared.prepare((payload["lines"] as? [[String: Any]] ?? []).compactMap { NeuralVoice.Line($0) })
             case "persist":
                 guard let key = payload["key"] as? String,
                       ["myradio", "myradio_played", "myradio_req", "myradio_dv", "myradio_hist", "myradio_unique_v1", "myradio_you"].contains(key),
@@ -567,7 +578,73 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             }
         }
 
+        private func stopNeuralVoice() {
+            voiceTimer?.invalidate(); voiceTimer = nil
+            voicePlayer?.delegate = nil
+            voicePlayer?.stop(); voicePlayer = nil
+        }
+
+        private func speakNeural(_ line: NeuralVoice.Line, text: String, id: Int, payload: [String: Any]) {
+            stopNeuralVoice()
+            if speech.isSpeaking || speech.isPaused { speech.stopSpeaking(at: .immediate) }
+            currentID = id
+            currentUtterance = nil
+            if AVAudioSession.sharedInstance().outputVolume < 0.01 {
+                sendAIJavaScript("radioVolumeNotice", data: [:])
+            }
+            // The lead (tune, chime or pause) counts from now, while the voice is being made.
+            let start = Date().addingTimeInterval(max(0, min(6, (payload["delay"] as? Double) ?? 0)))
+            var settled = false
+            let useSystemVoice: () -> Void = { [weak self] in
+                guard let self = self, !settled, self.currentID == id else { return }
+                settled = true
+                NSLog("MyRadio neural voice: using the system voice instead")
+                var plain = payload
+                plain["neural"] = nil
+                plain["delay"] = max(0, start.timeIntervalSinceNow)
+                self.speak(text, id: id, payload: plain)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: useSystemVoice)
+            NeuralVoice.shared.synthesize(line) { [weak self] data in
+                guard let self = self, !settled, self.currentID == id else { return }
+                guard let data = data, let player = try? AVAudioPlayer(data: data) else { useSystemVoice(); return }
+                settled = true
+                player.delegate = self
+                player.prepareToPlay()
+                self.voicePlayer = player
+                let begin: () -> Void = { [weak self] in
+                    guard let self = self, self.currentID == id, self.voicePlayer === player else { return }
+                    guard self.prepareSpeechAudioSession(), player.play() else {
+                        self.stopNeuralVoice()
+                        self.currentID = nil
+                        self.sendAIJavaScript("radioSpeechError", data: ["id": id, "message": "音声を開始できませんでした。音量・出力先を確認して、もう一度放送開始を押してください。"])
+                        return
+                    }
+                    self.followNeuralVoice(player, id: id, length: text.utf16.count)
+                }
+                let wait = start.timeIntervalSinceNow
+                if wait > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: begin) } else { begin() }
+            }
+        }
+
+        private func followNeuralVoice(_ player: AVAudioPlayer, id: Int, length: Int) {
+            voiceTimer?.invalidate()
+            voiceTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self, weak player] _ in
+                guard let self = self, let player = player, self.currentID == id, player.duration > 0 else { return }
+                let position = Int(player.currentTime / player.duration * Double(length))
+                self.web?.evaluateJavaScript("window.radioSpeechProgress(\(id),\(min(max(0, length - 1), position)),1)", completionHandler: nil)
+            }
+        }
+
+        func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+            guard player === voicePlayer, let id = currentID else { return }
+            stopNeuralVoice()
+            currentID = nil
+            web?.evaluateJavaScript("window.radioSpeechDidFinish(\(id))", completionHandler: nil)
+        }
+
         private func speak(_ text: String, id: Int, payload: [String: Any]) {
+            stopNeuralVoice()
             currentID = nil
             currentUtterance = nil
             if speech.isSpeaking || speech.isPaused { speech.stopSpeaking(at: .immediate) }
@@ -1052,7 +1129,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
     <h2>声を選ぶ</h2>
     <div class="voices" id="voices"></div>
     <div class="row" style="margin-top:10px"><button class="btn" id="sample">この声で試し聴き</button></div>
-    <p class="note">2人の番組では、ハルは女性の声、ゲンは男性の声で話します。上の声は、リクエストと特集番組で使います。</p>
+    <p class="note">ハルは女性の声、ゲンは男性の声で話します。上の声は、リクエストと特集番組で使います。<br>音声：<a href="https://voicevox.hiroshiba.jp/nemo/" target="_blank" rel="noopener noreferrer">VOICEVOX Nemo</a></p>
   </div>
 
   <div class="card">
@@ -1182,8 +1259,8 @@ function utter(text,done){
   const s=style();const id=++nativeID;
   nativeDone.set(id,done);
   followSpokenText(text,id);
-  const delay=speechLead,who=talker;speechLead=0;talker=null;
-  sendNative({type:"speak",id,text,delay,...(who?{who}:{}),gender:s.g,pitch:1.0,rate:Math.min(s.rate,1.0),voiceID:devVoice||""});
+  const delay=speechLead,who=talker,neural=neuralVoice(text,who);speechLead=0;talker=null;
+  sendNative({type:"speak",id,text,delay,...(who?{who}:{}),...(neural?{neural}:{}),gender:s.g,pitch:1.0,rate:Math.min(s.rate,1.0),voiceID:devVoice||""});
   return;
  }
  const generation=++browserSpeechGeneration;
@@ -1247,6 +1324,28 @@ window.radioWeatherDidFinish=function(r){if(r?.ok&&r.id===weatherSerial)weatherD
 function currentWeatherLine(){try{return weatherData&&weatherData.code===you.pref?weatherLine(weatherData.forecast,you.pref):''}catch(e){return ''}}
 // Music is played by the app itself. The following speech waits "lead" seconds.
 let speechLead=0;
+// VOICEVOX Nemo voices bundled with the app. Two hosts an octave apart, and one per style.
+const NEURAL_CAST={
+ haru:{style:10007,speed:1.12,intonation:1.25,pitch:0},gen:{style:10000,speed:1.03,intonation:1.1,pitch:-0.02},
+ f1:{style:10005,speed:1.05,intonation:1.1,pitch:0},f2:{style:10007,speed:1.15,intonation:1.25,pitch:0.01},f3:{style:10003,speed:0.95,intonation:1,pitch:0},
+ m1:{style:10001,speed:1.05,intonation:1.1,pitch:0},m2:{style:10000,speed:1,intonation:1.05,pitch:-0.02},m3:{style:10002,speed:1.12,intonation:1,pitch:0},
+ m4:{style:10000,speed:0.88,intonation:1,pitch:-0.02},k1:{style:10001,speed:1.2,intonation:1.25,pitch:0}
+};
+// Readings the voice engine gets wrong. Only the spoken text changes, not the screen.
+function voiceReading(text){
+ return text.replace(/金星/g,'きんせい').replace(/勝った/g,'かった').replace(/間があり/g,'まがあり').replace(/何の日/g,'なんのひ').replace(/何だろう/g,'なんだろう')
+  .replace(/何の列/g,'なんの列').replace(/([たるの])方([はのがもに])/g,'$1かた$2').replace(/([たる])分、/g,'$1ぶん、').replace(/一行/g,'いちぎょう').replace(/初V/gi,'初ブイ');
+}
+// The hosts always use the new voices; other programs do too unless a device voice was chosen.
+function neuralVoice(text,who){
+ const cast=NEURAL_CAST[who]||(devVoice?null:NEURAL_CAST[styleId]);
+ return cast?{...cast,text:voiceReading(pronunciationText(text))}:null;
+}
+function prepareVoices(lines){
+ if(!hasNative())return;
+ const ready=lines.slice(0,4).map(l=>neuralVoice(l.text,l.who)).filter(v=>v&&v.text);
+ if(ready.length)sendNative({type:'voicePrepare',lines:ready});
+}
 // Set while one of the two hosts is speaking; consumed by the next utterance.
 let talker=null,showMode=false;
 function radioMusic(action,lead=0,after=0){
@@ -1412,7 +1511,7 @@ STYLES.length=0;STYLES.push(
 );
 let devVoice="";try{devVoice=(window.__myradioSaved?.myradio_dv ?? localStorage.getItem("myradio_dv"))||""}catch(e){}
 function pickVoice(){const vs=(speechSynthesis.getVoices()||[]).filter(v=>/^ja/i.test(v.lang));if(devVoice){const d=vs.find(v=>v.voiceURI===devVoice);if(d)return d}const g=style().g;return vs.find(v=>(g==="f"?FEM:MAL).test(v.name))||vs.find(v=>!(g==="f"?MAL:FEM).test(v.name))||vs[0]||null}
-function fillDev(){const sl=$("devv");if(!sl)return;const vs=hasNative() ? (window.nativeRadioVoiceList||[]) : (speechSynthesis.getVoices()||[]).filter(v=>/^ja/i.test(v.lang));sl.innerHTML="";sl.add(new Option("自動(おすすめ)",""));vs.forEach(v=>sl.add(new Option(v.name,v.voiceURI)));sl.value=devVoice||"";const hasM=vs.some(v=>v.gender==="male"||MAL.test(v.name));$("vnote").textContent=vs.length?(hasM?"":"男性の声がこの端末に見つかりません。端末の日本語音声により選択できる声が異なります。「設定」→「アクセシビリティ」→「読み上げコンテンツ」→「声」→「日本語」から男性の声を追加すると、本物の男性の声になります。"):"日本語の声を読み込み中です。"}
+function fillDev(){const sl=$("devv");if(!sl)return;const vs=hasNative() ? (window.nativeRadioVoiceList||[]) : (speechSynthesis.getVoices()||[]).filter(v=>/^ja/i.test(v.lang));sl.innerHTML="";sl.add(new Option("新しい声（おすすめ）",""));vs.forEach(v=>sl.add(new Option(v.name,v.voiceURI)));sl.value=devVoice||"";const hasM=vs.some(v=>v.gender==="male"||MAL.test(v.name));$("vnote").textContent=hasNative()?"「新しい声」は、上で選んだ声をそのまま使います。ほかを選ぶと、iPhone内蔵の声になります。":vs.length?(hasM?"":"男性の声がこの端末に見つかりません。端末の日本語音声により選択できる声が異なります。「設定」→「アクセシビリティ」→「読み上げコンテンツ」→「声」→「日本語」から男性の声を追加すると、本物の男性の声になります。"):"日本語の声を読み込み中です。"}
 function renderVoices(){$("voices").innerHTML="";STYLES.forEach(s=>{const b=document.createElement("button");b.className="chip"+(s.id===styleId?" on":"");b.textContent=s.n;b.onclick=()=>{styleId=s.id;save();renderVoices();speakOne("こんにちは。この声でお届けします。")};$("voices").appendChild(b)});fillDev()}
 (function(){const d=document.createElement("div");d.innerHTML='<div class="row" style="margin-top:10px"><select id="devv" style="width:100%;font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)"></select></div><p class="note" id="vnote"></p>';$("voices").after(d);$("devv").onchange=e=>{devVoice=e.target.value;try{localStorage.setItem("myradio_dv",devVoice);persistNative("myradio_dv",devVoice)}catch(x){}speakOne("こんにちは。この声でお届けします。")}})();
 if("speechSynthesis" in window)speechSynthesis.onvoiceschanged=fillDev;setTimeout(fillDev,1200);
@@ -2057,6 +2156,10 @@ function playPrepared(){
     if(token!==dailyRun||!playing||generation!==utteranceGeneration)return;
     if(at===spoken.length){advance();return;}
     sayLine(spoken[at++],nextLine);
+    // Make the next few lines while this one is heard, across the segment boundary.
+    const upcoming=spoken.slice(at,at+4),following=preparedSegments[cursor];
+    if(upcoming.length<4&&following?.kind==='talk')upcoming.push(...following.lines);
+    prepareVoices(upcoming);
    };
    if(item.jingle)radioMusic(item.jingle,1.1);
    nextLine();
@@ -2089,6 +2192,7 @@ function playPrepared(){
    if(!text){queueMicrotask(speakNext);return;}
    heardSentences.push(...(text.match(/[^。！？!?]+[。！？!?]*/g)||[]));
    const p=document.createElement('p');p.textContent=text;$('log').appendChild(p);utter(text,speakNext);
+   prepareVoices(lines.slice(lineIndex,lineIndex+2).map(text=>({text:removeMidProgramGoodbye(text)})));
   };
   // A short chime marks each new topic; headlines within one topic flow together.
   if(previousTopic&&(item.kind!=='news'||previousTopic!==item.topicKey))radioMusic('change',1.1);
@@ -2130,6 +2234,7 @@ function playPrepared(){
    if(!queue.length&&!weatherDone){weatherDone=true;queue=weatherLines();}
    if(!queue.length){nextPrepared=advance;advance();return;}
    sayLine(queue.shift(),speakShowOpening);
+   prepareVoices([...queue,...(weatherDone?[]:weatherLines()),...(preparedSegments[0]?.lines||[])]);
   };
   speakShowOpening();return;
  }

@@ -19,6 +19,15 @@ targets:
         excludes:
           - Info.plist
           - radio.html
+      # 声の部品。tools/fetch_voice.sh が用意する。
+      - path: Vendor/voice
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: Vendor/voicevox_core.xcframework
+        embed: true
+      - framework: Vendor/voicevox_onnxruntime.xcframework
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: jp.myradio.personal

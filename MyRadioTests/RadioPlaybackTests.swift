@@ -1,5 +1,6 @@
 import XCTest
 import WebKit
+import AVFoundation
 @testable import MyRadio
 
 // Runs the shipped page in WebKit. Speech callbacks and unavailable online services
@@ -166,5 +167,17 @@ final class RadioPlaybackTests: XCTestCase, WKNavigationDelegate, WKScriptMessag
         }
         text.components(separatedBy: "\n").forEach { print("REALSHOW", $0) }
         XCTAssertFalse(text.hasPrefix("failed"), text)
+    }
+
+    func testBothHostsHaveNeuralVoices() async throws {
+        for style in [10007, 10000] {
+            let line = try XCTUnwrap(NeuralVoice.Line(["text": "こんばんは。ラジオの時間です。", "style": style, "speed": 1.1]))
+            let data: Data? = await withCheckedContinuation { done in
+                NeuralVoice.shared.synthesize(line) { done.resume(returning: $0) }
+            }
+            let player = try AVAudioPlayer(data: try XCTUnwrap(data))
+            XCTAssertGreaterThan(player.duration, 1)
+            XCTAssertLessThan(player.duration, 8)
+        }
     }
 }

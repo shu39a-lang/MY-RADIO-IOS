@@ -16,6 +16,8 @@ jobs:
         run: xcodebuild -version
       - name: Install XcodeGen
         run: brew install xcodegen
+      - name: Fetch voice files
+        run: bash tools/fetch_voice.sh
       - name: Generate project
         run: xcodegen generate
       - name: Build iPhone app
