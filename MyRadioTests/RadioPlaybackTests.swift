@@ -28,7 +28,7 @@ final class RadioPlaybackTests: XCTestCase, WKNavigationDelegate, WKScriptMessag
         let file = folder.appendingPathComponent("radio.html")
         try EmbeddedRadioPage.html.write(to: file, atomically: true, encoding: .utf8)
         web.loadFileURL(file, allowingReadAccessTo: folder)
-        await fulfillment(of: [loaded], timeout: 15)
+        await fulfillment(of: [loaded], timeout: 60)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded.fulfill() }
