@@ -26,11 +26,13 @@ test('every script parses into lines for both hosts with known cues',()=>{
 });
 test('grave headlines never receive a joke; harmful ones are skipped',()=>{
  const c=load();
- for(const t of ['住宅で火災 2人死亡','震度5弱の地震','バスの事故で10人けが','金メダリストが死去','パンダの赤ちゃんが死亡'])assert.equal(c.newsKind(t).kind,'serious',t);
+ for(const t of ['住宅で火災 2人死亡','震度5弱の地震','バスの事故で10人けが','金メダリストが死去','パンダの赤ちゃんが死亡','バスがマンションに突っ込む 運転手や乗客15人救急搬送','5棟が全焼 逃げ遅れか'])assert.equal(c.newsKind(t).kind,'serious',t);
  assert.equal(c.newsKind('性的暴行の疑い').kind,'skip');
  assert.equal(c.newsKind('がんばる受験生に合格弁当').kind,'food');
  assert.equal(c.newsKind('動物園でペンギンの行進').kind,'animal');
  assert.equal(c.newsKind('首相が会見').kind,'politics');
+ assert.equal(c.newsKind('高校ラグビー大会が開幕').kind,'sports');
+ assert.equal(c.newsKind('大手銀行を買収').kind,'money');
  assert.equal(c.newsKind('チームジャパンが集合').kind,'other');
 });
 test('news selection keeps one grave story first, avoids repeats and old items',()=>{
