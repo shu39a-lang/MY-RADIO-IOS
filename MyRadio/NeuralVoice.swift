@@ -37,7 +37,20 @@ final class NeuralVoice: @unchecked Sendable {
     private let lock = NSLock()
     private var ticket = 0
 
-    func warmUp() { queue.async { _ = self.load() } }
+    func warmUp() {
+        queue.async {
+            _ = self.load()
+            #if DEBUG
+            // Lets an automated launch confirm that both hosts can speak.
+            if ProcessInfo.processInfo.environment["RADIO_VOICE_CHECK"] != nil {
+                for style in [10007, 10000] {
+                    let made = Line(["text": "こんばんは。ラジオの時間です。", "style": style]).flatMap { self.make($0) }
+                    NSLog("MyRadio neural voice: check style %d -> %d bytes", style, made?.count ?? 0)
+                }
+            }
+            #endif
+        }
+    }
 
     func prepare(_ lines: [Line]) {
         lock.lock(); ticket += 1; let mine = ticket; lock.unlock()
