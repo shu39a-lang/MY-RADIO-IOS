@@ -85,4 +85,20 @@ final class RadioPlaybackTests: XCTestCase, WKNavigationDelegate, WKScriptMessag
         };
         """)
     }
+
+    func testOriginalMusicIsBundled() throws {
+        for name in ["opening", "bgm", "change", "ending"] {
+            XCTAssertNotNil(Bundle.main.url(forResource: "radio_" + name, withExtension: "wav"), name)
+        }
+    }
+
+    func testGreetingUsesNameAndMusicWithoutSelectedTopics() async throws {
+        try await verifyProgram(initialScript: """
+        window.__myradioSaved={
+          myradio:JSON.stringify({sel:[],styleId:'f1'}),
+          myradio_you:JSON.stringify({name:'しゅう',pref:'440000',music:0.35})
+        };
+        """)
+        XCTAssertTrue(spoken.first?.contains("しゅうさん") == true)
+    }
 }

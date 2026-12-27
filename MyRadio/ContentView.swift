@@ -96,7 +96,7 @@ private struct MyRadioHTMLView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         let controller = WKUserContentController()
         controller.add(context.coordinator, name: "radio")
-        let keys = ["myradio", "myradio_played", "myradio_req", "myradio_dv", "myradio_hist", "myradio_unique_v1"]
+        let keys = ["myradio", "myradio_played", "myradio_req", "myradio_dv", "myradio_hist", "myradio_unique_v1", "myradio_you"]
         let saved = keys.compactMap { key -> [String: String]? in
             guard let val = UserDefaults.standard.string(forKey: "radio.saved." + key) else { return nil }
             return ["key":key, "value":val]
@@ -136,6 +136,7 @@ private struct MyRadioHTMLView: UIViewRepresentable {
         private let speech = AVSpeechSynthesizer()
         private var cachedJapaneseVoices: [AVSpeechSynthesisVoice]?
         private var audioSessionReady = false
+        private let music = RadioMusicPlayer()
         private var currentID: Int?
         private var currentUtterance: AVSpeechUtterance?
         private var pendingLaunchFromNotification = false
@@ -157,6 +158,14 @@ private struct MyRadioHTMLView: UIViewRepresentable {
 
         @objc private func invalidateSpeechAudioSession(_ notification: Notification) {
             audioSessionReady = false
+            guard notification.name == AVAudioSession.interruptionNotification,
+                  let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.speech.isSpeaking, !self.speech.isPaused,
+                      self.prepareSpeechAudioSession() else { return }
+                self.music.resumeBackground()
+            }
         }
 
         // Native iOS speech, not WKWebView's browser voice engine.
@@ -211,7 +220,7 @@ private struct MyRadioHTMLView: UIViewRepresentable {
                 speech.stopSpeaking(at: .immediate)
             case "persist":
                 guard let key = payload["key"] as? String,
-                      ["myradio", "myradio_played", "myradio_req", "myradio_dv", "myradio_hist", "myradio_unique_v1"].contains(key),
+                      ["myradio", "myradio_played", "myradio_req", "myradio_dv", "myradio_hist", "myradio_unique_v1", "myradio_you"].contains(key),
                       let value = payload["value"] as? String, value.count < 10000000 else { return }
                 UserDefaults.standard.set(value, forKey: "radio.saved." + key)
             case "persistHistory":
@@ -227,6 +236,12 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             case "dailyLookup": lookupDaily(payload)
             case "newsLookup": lookupNews(payload)
             case "aiStatus": sendAIStatus()
+            case "weatherLookup": lookupWeather(payload)
+            case "music":
+                let action = payload["action"] as? String ?? "stop"
+                if action == "stop" { music.stop(); return }
+                guard prepareSpeechAudioSession() else { return }
+                music.play(action, level: payload["level"] as? Double ?? 0.35)
             case "aiCompose": composeAI(payload)
             case "schedule": scheduleAlarm(payload)
             case "cancelAlarm":
@@ -410,6 +425,25 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             }.resume()
         }
 
+        // Official Japan Meteorological Agency forecast file. Only the prefecture
+        // code chosen by the listener is requested; no device location is used.
+        private func lookupWeather(_ payload: [String: Any]) {
+            guard let id = payload["id"] as? Int, let code = payload["code"] as? String,
+                  code.count == 6, code.allSatisfy({ ("0"..."9").contains($0) }),
+                  let url = URL(string: "https://www.jma.go.jp/bosai/forecast/data/forecast/" + code + ".json") else { return }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 12
+            request.cachePolicy = .reloadRevalidatingCacheData
+            URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200, let data = data,
+                      let forecast = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                    self?.sendAIJavaScript("radioWeatherDidFinish", data: ["id": id, "ok": false])
+                    return
+                }
+                self?.sendAIJavaScript("radioWeatherDidFinish", data: ["id": id, "ok": true, "forecast": forecast])
+            }.resume()
+        }
+
         private func sendDailyResult(_ result: [String:Any]) {
             guard let bytes = try? JSONSerialization.data(withJSONObject:result), let json = String(data:bytes,encoding:.utf8) else { return }
             DispatchQueue.main.async { [weak self] in self?.web?.evaluateJavaScript("window.radioDailyDidFinish(" + json + ")",completionHandler:nil) }
@@ -519,6 +553,8 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             line.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, Float(0.42 * min(1.0, max(0.9, speed)))))
             // A short breath between paragraphs keeps a calm, conversational cadence.
             line.postUtteranceDelay = 0.32
+            // Leave room for the opening tune or the topic-change chime.
+            line.preUtteranceDelay = max(0, min(6, (payload["delay"] as? Double) ?? 0))
             guard prepareSpeechAudioSession() else {
                 sendAIJavaScript("radioSpeechError", data: [
                     "id": id,
@@ -700,6 +736,56 @@ private struct MyRadioHTMLView: UIViewRepresentable {
     }
 }
 
+/// Original music bundled with the app (synthesized by tools/make_music.py).
+/// Used from the main thread only.
+private final class RadioMusicPlayer {
+    private var jingle: AVAudioPlayer?
+    private var background: AVAudioPlayer?
+
+    private func load(_ name: String) -> AVAudioPlayer? {
+        guard let url = Bundle.main.url(forResource: "radio_" + name, withExtension: "wav") else { return nil }
+        return try? AVAudioPlayer(contentsOf: url)
+    }
+
+    func play(_ action: String, level: Double) {
+        switch action {
+        case "opening":
+            stop()
+            jingle = load("opening")
+            jingle?.volume = 0.7
+            jingle?.play()
+            background = load("bgm")
+            background?.numberOfLoops = -1
+            background?.volume = Float(max(0, min(1, level)))
+            if let player = background { player.play(atTime: player.deviceCurrentTime + 3.6) }
+        case "change":
+            jingle = load("change")
+            jingle?.volume = 0.5
+            jingle?.play()
+        case "ending":
+            fadeOut(background); background = nil
+            jingle = load("ending")
+            jingle?.volume = 0.7
+            jingle?.play()
+        default: stop()
+        }
+    }
+
+    func resumeBackground() { background?.play() }
+
+    func stop() {
+        fadeOut(jingle); fadeOut(background)
+        jingle = nil; background = nil
+    }
+
+    // The closure keeps the old player alive until its fade is complete.
+    private func fadeOut(_ player: AVAudioPlayer?) {
+        guard let player = player else { return }
+        player.setVolume(0, fadeDuration: 0.6)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { player.stop() }
+    }
+}
+
 enum EmbeddedRadioPage {
     static let html = ##"""
 <!doctype html>
@@ -783,6 +869,11 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 .brand-mark svg{display:block;width:76px;height:64px;flex:none;opacity:1;visibility:visible}
 .hero h1{font-size:clamp(24px,7.5vw,34px);letter-spacing:.02em}
 .hero .sub{grid-column:1 / -1;white-space:nowrap;text-align:center;font-size:clamp(13px,4.2vw,18px);line-height:1.4;margin:4px 0 0;letter-spacing:0}
+.note a{color:var(--acc)}
+#you summary{font-size:15px;font-weight:600;cursor:pointer;color:var(--ink)}
+.yourow{display:flex;align-items:center;gap:12px;margin-top:14px}
+.yourow span{flex:0 0 4em;font-size:15px}
+.yourow input,.yourow select{flex:1;min-width:0;font:inherit;font-size:16px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
 #reqstatus{font-size:20px;font-weight:700;line-height:1.5;color:var(--ink);overflow-wrap:anywhere}
 </style>
 </head>
@@ -792,6 +883,23 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
       <div class="brand-mark"><svg viewBox="0 0 90 76" role="img" aria-label="古い木製ラジオ" xmlns="http://www.w3.org/2000/svg"><path d="M16 17L63 3" stroke="#ffdfa4" stroke-width="3" stroke-linecap="round"/><rect x="3" y="18" width="84" height="52" rx="9" fill="#996037" stroke="#ffdfa4" stroke-width="3"/><rect x="11" y="27" width="35" height="33" rx="5" fill="#35251b" stroke="#d8ad70" stroke-width="2"/><path d="M16 30v27m6-27v27m6-27v27m6-27v27m6-27v27" stroke="#c7985c" stroke-width="2"/><rect x="53" y="27" width="26" height="11" rx="2" fill="#ffe7ac"/><path d="M57 30v5m5-5v5m5-5v5m5-5v5" stroke="#5c3924"/><circle cx="59" cy="52" r="7" fill="#eec786" stroke="#38271e" stroke-width="2"/><circle cx="76" cy="52" r="5" fill="#eec786" stroke="#38271e" stroke-width="2"/><path d="M15 71v3m59-3v3" stroke="#ffdfa4" stroke-width="4"/></svg></div>
       <div class="brand-copy"><h1>MY RADIO</h1><p class="sub">世界に1つ、あなただけの放送局</p></div>
     </header>
+
+  <button class="big" id="play">▶ ラジオを始める</button>
+  <p class="note" id="onair" style="text-align:center;margin:8px 0 14px"></p>
+
+  <div class="card" id="logcard" hidden>
+    <h2>放送中のことば</h2>
+    <div id="log"><p class="note">ここに読み上げた内容が表示されます。</p></div>
+  </div>
+
+  <details class="card" id="you">
+    <summary id="yousum">🙂 あなたのこと</summary>
+    <label class="yourow"><span>お名前</span><input type="text" id="yname" maxlength="20" autocomplete="off" placeholder="例：しゅう"></label>
+    <p class="note">番組のはじめに「〇〇さん」とお呼びします。ひらがなで入れると、正しく読めます。</p>
+    <label class="yourow"><span>天気</span><select id="ypref"></select></label>
+    <label class="yourow"><span>音楽</span><select id="ymusic"><option value="0.35">小さめ</option><option value="0.7">ふつう</option><option value="0">なし</option></select></label>
+    <p class="note">天気の出典：<a href="https://www.jma.go.jp/bosai/forecast/" target="_blank" rel="noopener noreferrer">気象庁ホームページ</a>（読み上げ用に加工）。名前はこの端末の中だけに保存します。</p>
+  </details>
 
   <div class="card">
     <h2>聴きたい話題</h2>
@@ -835,7 +943,6 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
     <label class="chk"><input type="checkbox" id="progAlarm"> モーニングコールの後にこの番組を流す</label>
   </div>
 
-  <button class="big" id="play">▶ ラジオを始める</button>
   <button class="btn" id="preview" style="width:100%;margin-top:10px">番組表を作ってから聴く</button>
 
   <section class="card" id="lineupcard" style="margin-top:14px" hidden>
@@ -847,10 +954,6 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
     <p class="status" id="lineupstatus" role="status" aria-live="polite"></p>
   </section>
 
-  <div class="card" style="margin-top:14px">
-    <h2>放送中のことば</h2>
-    <div id="log"><p class="note">ここに読み上げた内容が表示されます。</p></div>
-  </div>
   <p class="note">読み上げた報道・記事の履歴をこの端末に保存します。最新ニュースがなくても放送は止まりません。通信可能時はGoogleニュース経由の見出しとWikipediaを参照し、取得できない場合は収録済みの教養特集に切り替えます。古い記事を今日のニュースとは呼びません。端末内AI対応時は資料から考察を生成します。放送局の生放送ではありません。</p>
 </main>
 
@@ -913,6 +1016,7 @@ function followSpokenText(text,id){
  if(!playing)return;
  const box=$('log'),p=box.lastElementChild;
  if(!p||p.tagName!=='P')return;
+ $('logcard').hidden=false;
  box.querySelectorAll('p.now').forEach(el=>el.classList.remove('now'));
  p.textContent=text;p.classList.add('now');
  speechFollow={id,node:p.firstChild};
@@ -941,7 +1045,8 @@ function utter(text,done){
   const s=style();const id=++nativeID;
   nativeDone.set(id,done);
   followSpokenText(text,id);
-  sendNative({type:"speak",id,text,gender:s.g,pitch:1.0,rate:Math.min(s.rate,1.0),voiceID:devVoice||""});
+  const delay=speechLead;speechLead=0;
+  sendNative({type:"speak",id,text,delay,gender:s.g,pitch:1.0,rate:Math.min(s.rate,1.0),voiceID:devVoice||""});
   return;
  }
  const generation=++browserSpeechGeneration;
@@ -954,7 +1059,63 @@ function utter(text,done){
  u.onend=finish;u.onerror=finish;speechSynthesis.speak(u)
 }
 function speakOne(t){if(playing)stopRadio();cancelSpeech();utter(t,()=>{})}
-function greeting(){const d=new Date(),h=d.getHours(),m=d.getMinutes();const w="日月火水木金土"[d.getDay()];const hi=h>=5&&h<11?"おはようございます。":h>=11&&h<18?"こんにちは。":"こんばんは。";return hi+"ラジオの時間です。"+(d.getMonth()+1)+"月"+d.getDate()+"日、"+w+"曜日、"+h+"時"+m+"分です。今日も、気になる話題を一緒に楽しんでいきましょう。"}
+// Listener settings: name, prefecture for the weather, and music level.
+const PREFS='北海道:016000,青森県,岩手県,宮城県,秋田県,山形県,福島県,茨城県,栃木県,群馬県,埼玉県,千葉県,東京都,神奈川県,新潟県,富山県,石川県,福井県,山梨県,長野県,岐阜県,静岡県,愛知県,三重県,滋賀県,京都府,大阪府,兵庫県,奈良県,和歌山県,鳥取県,島根県,岡山県,広島県,山口県,徳島県,香川県,愛媛県,高知県,福岡県,佐賀県,長崎県,熊本県,大分県,宮崎県,鹿児島県:460100,沖縄県:471000'.split(',').map((x,i)=>{const [n,c]=x.split(':');return {n,c:c||String(i+1).padStart(2,'0')+'0000'}});
+let you={name:'',pref:'',music:0.35};
+function readYou(raw){
+ const base={name:'',pref:'',music:0.35};
+ try{const v=JSON.parse(raw||'{}');
+  if(typeof v?.name==='string')base.name=v.name.trim().slice(0,20);
+  if(PREFS.some(p=>p.c===v?.pref))base.pref=v.pref;
+  if([0,0.35,0.7].includes(v?.music))base.music=v.music;
+ }catch(e){}
+ return base;
+}
+function callName(name){name=String(name||'').trim();return !name?'':/(さん|さま|様|ちゃん|くん|君)$/.test(name)?name:name+'さん'}
+function greeting(){const d=new Date(),h=d.getHours(),m=d.getMinutes();const w="日月火水木金土"[d.getDay()];const hi=h>=5&&h<11?"おはようございます":h>=11&&h<18?"こんにちは":"こんばんは";const name=callName(you.name);return hi+(name?"、"+name:"")+"。ラジオの時間です。"+(d.getMonth()+1)+"月"+d.getDate()+"日、"+w+"曜日、"+h+"時"+m+"分です。"}
+// Turn the official forecast into one spoken line. Returns '' when it has no
+// entry for the target day, so an old forecast is never read as today's.
+function weatherLine(forecast,prefCode,now=new Date()){
+ const pref=PREFS.find(p=>p.c===prefCode),series=forecast?.[0]?.timeSeries;
+ if(!pref||!Array.isArray(series))return '';
+ const jst=t=>new Date(t+9*3600000).toISOString();
+ const time=now.getTime(),evening=Number(jst(time).slice(11,13))>=17;
+ const day=jst(time+(evening?86400000:0)).slice(0,10);
+ const at=(set,test)=>(set?.timeDefines||[]).findIndex(t=>String(t).startsWith(day)&&(!test||test(String(t))));
+ const first=set=>set?.areas?.[0];
+ const i=at(series[0]);const raw=i<0?'':first(series[0])?.weathers?.[i];
+ if(!raw)return '';
+ const weather=raw.replace(/[\s　]*所により[\s　]*/g,'、所により').replace(/[\s　]+後[\s　]+/g,'のち').replace(/[\s　]+/g,'').replace(/^、/,'');
+ const area=first(series[0]).area?.name||'',stem=pref.n.replace(/[都府県]$/,'');
+ const place=!area?pref.n:area.startsWith(stem)?area:pref.n+area;
+ let text=(evening?'明日の':'今日の')+place+'の天気は、'+weather+'。';
+ let rain=-1;
+ (series[1]?.timeDefines||[]).forEach((t,k)=>{
+  if(!String(t).startsWith(day)||Date.parse(t)+6*3600000<=time)return;
+  const v=parseInt(first(series[1])?.pops?.[k],10);if(Number.isFinite(v))rain=Math.max(rain,v);
+ });
+ const k=at(series[2],t=>t.slice(11,13)==='09');
+ const high=k<0?NaN:parseInt(first(series[2])?.temps?.[k],10);
+ if(Number.isFinite(high))text+='最高気温は'+(high<0?'マイナス'+(-high):high)+'度の予想です。';
+ if(rain>=0)text+='降水確率は'+(rain>=50?rain+'パーセントなので、傘があると安心です。':rain>=30?rain+'パーセントなので、折りたたみ傘があると安心です。':rain+'パーセントです。');
+ return text;
+}
+let weatherData=null,weatherSerial=0;
+function refreshWeather(){
+ if(!hasNative()||!you.pref)return;
+ if(weatherData?.code===you.pref&&Date.now()-weatherData.at<30*60000)return;
+ sendNative({type:'weatherLookup',id:++weatherSerial,code:you.pref});
+}
+window.radioWeatherDidFinish=function(r){if(r?.ok&&r.id===weatherSerial)weatherData={code:you.pref,at:Date.now(),forecast:r.forecast}};
+function currentWeatherLine(){try{return weatherData&&weatherData.code===you.pref?weatherLine(weatherData.forecast,you.pref):''}catch(e){return ''}}
+// Music is played by the app itself. The following speech waits "lead" seconds.
+let speechLead=0;
+function radioMusic(action,lead=0){
+ if(!hasNative())return;
+ if(action==='stop'){speechLead=0;sendNative({type:'music',action});return;}
+ if(!you.music)return;
+ speechLead=lead;sendNative({type:'music',action,level:you.music});
+}
 function buildLines(){const L=[{t:greeting()}];[...sel].forEach(k=>{const T=TOPICS[k];L.push({t:"続いて、"+T.n+"の話題です。"});pickEps(k).forEach(x=>L.push({t:x}))});L.push({t:"以上、マイラジオでした。今日も良い一日を。"});return L}
 function startRadio(){stopRadio();if(!sel.size){alert("話題を1つ以上選んでください");return}playing=true;$("play").textContent="■ 停止";$("log").innerHTML="";const lines=buildLines();let i=0;lockScreen();const next=()=>{if(!playing)return;if(i>=lines.length){stopRadio();return}const l=lines[i++];document.querySelectorAll("#log p.now").forEach(p=>p.classList.remove("now"));const p=document.createElement("p");p.className="now";p.textContent=l.t;$("log").appendChild(p);utter(l.t,next)};next()}
 function stopRadio(){playing=false;cancelSpeech();$("play").textContent="▶ ラジオを始める"}
@@ -1373,7 +1534,8 @@ async function obtainArticles(key,query,count,token){
  return queue.slice(0,count);
 }
 const stopBeforeDaily=stopRadio;
-stopRadio=function(){dailyRun++;stopBeforeDaily();nextPrepared=null;activeSegment=-1;renderLineup()};
+let radioEnding=false;
+stopRadio=function(){dailyRun++;stopBeforeDaily();radioMusic('stop');if(radioEnding)radioMusic('ending');radioEnding=false;speechLead=0;nextPrepared=null;activeSegment=-1;renderLineup()};
 function renderDailyFeature(){
  const key=featureKey();document.querySelector('.ptitle').textContent='🎙 '+localDay()+'｜'+TOPICS[key].n+'の特集・約10分';
  $('chs').textContent='今日のテーマ：'+TOPICS[key].n+'。ニュースがない場合も背景解説や収録特集を含む5項目をお届けします。';
@@ -1722,10 +1884,11 @@ function playPrepared(){
    const p=document.createElement('p');p.textContent=RADIO_FINAL_GOODBYE;$('log').appendChild(p);
    utter(RADIO_FINAL_GOODBYE,()=>{
     if(token!==dailyRun||!playing)return;
-    stopRadio();$('lineupstatus').textContent='番組終了。新しい内容を聴くには番組を作り直してください。';
+    radioEnding=true;stopRadio();$('lineupstatus').textContent='番組終了。新しい内容を聴くには番組を作り直してください。';
    });
    return;
   }
+  const previousTopic=activeSegment<0?null:preparedSegments[activeSegment]?.topicKey;
   activeSegment=cursor;const item=preparedSegments[cursor++];let lines;
   if(item.kind==='news'){
    const n=item.news;for(const k of newsKeys(n))uniqueState.seen[k]=localDay();uniqueState.newsTitles.push(headline(n));
@@ -1754,7 +1917,10 @@ function playPrepared(){
    if(!text){queueMicrotask(speakNext);return;}
    heardSentences.push(...(text.match(/[^。！？!?]+[。！？!?]*/g)||[]));
    const p=document.createElement('p');p.textContent=text;$('log').appendChild(p);utter(text,speakNext);
-  };speakNext();
+  };
+  // A short chime marks each new topic; headlines within one topic flow together.
+  if(previousTopic&&(item.kind!=='news'||previousTopic!==item.topicKey))radioMusic('change',1.1);
+  speakNext();
   if(radioAIAvaillable){
    // Let the speech engine start first; running the local model simultaneously
    // with the very first audio frame can increase perceived startup latency.
@@ -1783,15 +1949,20 @@ function playPrepared(){
  };
  // Every new playback starts with one local-time greeting, before any topic.
  activeSegment=-1;nextPrepared=null;renderLineup();
- const opening=greeting(),p=document.createElement('p');p.textContent=opening;$('log').appendChild(p);
- utter(opening,()=>{
+ refreshWeather();radioMusic('opening',3.8);
+ // The weather is read after the greeting, so a cold start has time to receive it.
+ const openings=[greeting,currentWeatherLine,()=>'今日も、気になる話題を一緒に楽しんでいきましょう。'];
+ const speakOpening=()=>{
   if(token!==dailyRun||!playing)return;
-  nextPrepared=advance;advance();
- });
+  let text='';while(openings.length&&!text)text=openings.shift()();
+  if(!text){nextPrepared=advance;advance();return;}
+  const p=document.createElement('p');p.textContent=text;$('log').appendChild(p);utter(text,speakOpening);
+ };
+ speakOpening();
 }
 $('lineupplay').onclick=playPrepared;
 $('nextsegment').onclick=()=>{if(playing&&nextPrepared)nextPrepared()};
-$('preview').onclick=()=>{if(!sel.size){reqStatus('話題を1つ以上選んでください。');return;}playFresh([...sel].map(key=>({key,query:DAILY_QUERIES[key]||TOPICS[key].n,count:1})),false,true)};
+$('preview').onclick=()=>{$('logcard').hidden=false;playFresh(radioTopics().map(key=>({key,query:DAILY_QUERIES[key]||TOPICS[key].n,count:1})),false,true)};
 // Faster first sound: all online lookups happen while prepared offline speech plays.
 // Preview mode still waits and builds a complete, editable lineup before playback.
 async function playFresh(specs,feature=false,preview=false){
@@ -1905,12 +2076,41 @@ async function playFresh(specs,feature=false,preview=false){
   }
  }
 }
-startRadio=function(){if(!sel.size){alert('話題を1つ以上選んでください');return}playFresh([...sel].map(key=>({key,query:DAILY_QUERIES[key]||TOPICS[key].n,count:1})))};
+// With nothing selected, the station picks three different topics for the day.
+function radioTopics(){
+ if(sel.size)return [...sel];
+ const keys=Object.keys(TOPICS),d=dateIndex();
+ return [0,1,2].map(i=>keys[(d*3+i)%keys.length]);
+}
+startRadio=function(){playFresh(radioTopics().map(key=>({key,query:DAILY_QUERIES[key]||TOPICS[key].n,count:1})))};
 startProgram=function(){refreshDaily();const key=featureKey();playFresh([{key,query:DAILY_QUERIES[key],count:5}],true)};
 // Replace the request listener too; no short/fixed fallback can replay an old explanation.
 $('reqgo').removeEventListener('click',onRequest);
 onRequest=function(){const query=$('req').value.trim();if(!query){reqStatus('聞きたいことを入力してください。');return}reqStatus(query);reqSource('','');++requestSerial;playFresh([{key:'request:'+query,query,count:1}])};
 $('reqgo').addEventListener('click',onRequest);
+
+function renderYou(){
+ const pref=PREFS.find(p=>p.c===you.pref);
+ $('yousum').textContent='🙂 '+(you.name||pref?[callName(you.name),pref?.n].filter(Boolean).join('・')+'（変更する）':'お名前と天気を設定する');
+ $('onair').textContent=(you.name?callName(you.name)+'の放送局｜':'')+(sel.size?[...sel].slice(0,3).map(k=>TOPICS[k].n).join('・')+(sel.size>3?' ほか':''):'話題はおまかせ（下で選べます）');
+}
+function saveYou(){
+ you=readYou(JSON.stringify({name:$('yname').value,pref:$('ypref').value,music:Number($('ymusic').value)}));
+ const v=JSON.stringify(you);try{localStorage.setItem('myradio_you',v)}catch(e){}persistNative('myradio_you',v);
+ renderYou();refreshWeather();
+}
+{
+ let raw=null;try{raw=window.__myradioSaved?.myradio_you??localStorage.getItem('myradio_you')}catch(e){}
+ you=readYou(raw);
+ $('ypref').add(new Option('読まない',''));PREFS.forEach(p=>$('ypref').add(new Option(p.n,p.c)));
+ $('yname').value=you.name;$('ypref').value=you.pref;$('ymusic').value=String(you.music);
+ $('you').open=!you.name&&!you.pref;
+ for(const id of ['yname','ypref','ymusic'])$(id).addEventListener('change',saveYou);
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshWeather()});
+const renderTopicButtons=renderTopics;
+renderTopics=function(){renderTopicButtons();renderYou()};
+refreshWeather();
 
 renderReq();
 renderChs();
