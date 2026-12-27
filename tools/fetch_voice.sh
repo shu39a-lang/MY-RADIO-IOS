@@ -16,5 +16,10 @@ get https://github.com/VOICEVOX/onnxruntime-builder/releases/download/voicevox_o
 get https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz fe6ba0e43542cef98339abdffd903e062008ea170b04e7e2a35da805902f382a dic.tgz
 get https://github.com/VOICEVOX/voicevox_vvm/releases/download/0.18.0/n0.vvm f9793559a0ecad1622c15e68674860d7d00ce2736cf02b3f46b083e989c74ec7 n0.vvm
 unzip -q "$TMP/core.zip" -d "$OUT"; unzip -q "$TMP/ort.zip" -d "$OUT"
+# Apple accepts only letters, digits, hyphens and periods in a bundle identifier.
+find "$OUT/voicevox_onnxruntime.xcframework" -path '*.framework/Info.plist' | while read -r plist; do
+  perl -0pi -e 's{(<key>CFBundleIdentifier</key>\s*<string>)([^<]*)}{my ($k,$v)=($1,$2); $v =~ tr/_/-/; $k.$v}e' "$plist"
+done
+if grep -rA1 --include=Info.plist CFBundleIdentifier "$OUT" | grep '<string>' | sed 's/.*<string>//' | grep -q _; then echo "invalid identifier remains" >&2; exit 1; fi
 tar xzf "$TMP/dic.tgz" -C "$OUT/voice"; mv "$TMP/n0.vvm" "$OUT/voice/"
 ls "$OUT" "$OUT/voice"
