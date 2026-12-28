@@ -20,20 +20,49 @@ def thin(data):
     sys.exit('arm64 slice not found')
 
 
+def first_content_offset(data):
+    """ロードコマンドの後ろで、最初に中身が始まる位置。"""
+    offset, starts = 32, []
+    for _ in range(struct.unpack('<I', data[16:20])[0]):
+        command, size = struct.unpack('<II', data[offset:offset + 8])
+        if command == 0x19:      # LC_SEGMENT_64
+            for i in range(struct.unpack('<I', data[offset + 64:offset + 68])[0]):
+                section = offset + 72 + 80 * i
+                start = struct.unpack('<I', data[section + 48:section + 52])[0]
+                if start:
+                    starts.append(start)
+        offset += size
+    return min(starts)
+
+
 def set_minimum(data):
+    """最低iOSを書き、対象の記録を現在の形（LC_BUILD_VERSION、iOS）にする。
+    古い形（LC_VERSION_MIN_IPHONEOS）は App Store の検査で「対象の機種が合わない」と断られる。"""
     data = bytearray(data)
     if data[:4] != b'\xcf\xfa\xed\xfe':
         sys.exit('not a 64-bit Mach-O file')
-    offset, found = 32, 0
-    for _ in range(struct.unpack('<I', data[16:20])[0]):
+    count, total = struct.unpack('<II', data[16:24])
+    offset, commands, found = 32, [], 0
+    for _ in range(count):
         command, size = struct.unpack('<II', data[offset:offset + 8])
+        body = bytes(data[offset:offset + size])
         if command == 0x25:      # LC_VERSION_MIN_IPHONEOS
-            struct.pack_into('<I', data, offset + 8, packed); found += 1
+            sdk = struct.unpack('<I', body[12:16])[0]
+            body = struct.pack('<6I', 0x32, 24, 2, packed, sdk, 0); found += 1
         elif command == 0x32:    # LC_BUILD_VERSION
-            struct.pack_into('<I', data, offset + 12, packed); found += 1
+            if struct.unpack('<I', body[8:12])[0] != 2:
+                sys.exit('not built for iOS devices')
+            body = body[:12] + struct.pack('<I', packed) + body[16:]; found += 1
+        commands.append(body)
         offset += size
     if found != 1:
         sys.exit('unexpected version records: %d' % found)
+    merged = b''.join(commands)
+    limit = first_content_offset(data)
+    if 32 + len(merged) > limit or any(data[32 + total:32 + len(merged)]):
+        sys.exit('no room for the new version record')
+    data[32:32 + len(merged)] = merged
+    struct.pack_into('<I', data, 20, len(merged))
     return bytes(data)
 
 

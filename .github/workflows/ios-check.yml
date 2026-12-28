@@ -21,11 +21,20 @@ jobs:
           bash tools/fetch_voice.sh
           # The simulator slices ship with a stale signature; tests load them directly.
           for f in Vendor/*.xcframework/ios-arm64_x86_64-simulator/*.framework; do codesign --force --sign - "$f"; codesign --verify "$f"; done
+          # Device slices must declare iOS in the current form, or App Store validation refuses them.
+          for f in Vendor/*.xcframework/ios-arm64/*.framework; do
+            B="$f/$(basename "$f" .framework)"
+            xcrun vtool -show-build "$B" | tee build.txt
+            grep -q LC_BUILD_VERSION build.txt && grep -Eq "platform (IOS|2)$" build.txt && grep -q "minos 17.0" build.txt
+            cp -R "$f" /tmp/; codesign --force --sign - "/tmp/$(basename "$f")"; codesign --verify --strict "/tmp/$(basename "$f")"
+          done
       - name: Generate project
         run: xcodegen generate
       - name: Build iPhone app
         run: |
           xcodebuild -project MyRadio.xcodeproj -scheme MyRadio -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES build
+      - name: Build for real devices
+        run: xcodebuild -project MyRadio.xcodeproj -scheme MyRadio -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath /tmp/device CODE_SIGNING_ALLOWED=NO build | tail -4
       - name: Verify app version
         run: |
           EXPECTED=$(sed -n "s/.*MARKETING_VERSION: '\(.*\)'/\1/p" project.yml)
