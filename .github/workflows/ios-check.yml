@@ -40,8 +40,24 @@ jobs:
       - name: Build iPhone app
         run: |
           xcodebuild -project MyRadio.xcodeproj -scheme MyRadio -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES build
-      - name: Build for real devices
-        run: xcodebuild -project MyRadio.xcodeproj -scheme MyRadio -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath /tmp/device CODE_SIGNING_ALLOWED=NO build | tail -4
+      - name: Archive for real devices
+        run: |
+          set -o pipefail
+          # Same path as the store build: strips, embeds and signs the frameworks.
+          for f in Vendor/*.xcframework/ios-arm64/*.framework; do
+            xcrun bitcode_strip -r "$f/$(basename "$f" .framework)" -o /tmp/stripped
+          done
+          xcodebuild -project MyRadio.xcodeproj -scheme MyRadio -configuration Release -destination 'generic/platform=iOS' -archivePath /tmp/MyRadio.xcarchive archive CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES > /tmp/archive.log 2>&1 || { grep -E "error|failed" /tmp/archive.log | head -30; tail -30 /tmp/archive.log; exit 1; }
+          grep -c "bitcode-strip" /tmp/archive.log
+          APP=/tmp/MyRadio.xcarchive/Products/Applications/MyRadio.app
+          codesign --verify --deep --strict "$APP"
+          for f in "$APP"/Frameworks/*.framework; do
+            SIGNED=$(codesign -dv "$f" 2>&1 | sed -n 's/^Identifier=//p')
+            BUNDLE=$(plutil -extract CFBundleIdentifier raw "$f/Info.plist")
+            xcrun vtool -show-build "$f/$(basename "$f" .framework)" | grep -E "cmd|platform|minos"
+            echo "archived: signed as $SIGNED, bundle $BUNDLE"
+            test "$SIGNED" = "$BUNDLE"
+          done
       - name: Verify app version
         run: |
           EXPECTED=$(sed -n "s/.*MARKETING_VERSION: '\(.*\)'/\1/p" project.yml)

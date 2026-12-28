@@ -71,7 +71,7 @@ def drop_signature(data):
     Info.plist の識別名と合わずに App Store で断られる（90334）。"""
     data = bytearray(data)
     count, total = struct.unpack('<II', data[16:24])
-    offset, commands, linkedit, signature = 32, [], None, None
+    offset, commands, linkedit, signature, strings_end = 32, [], None, None, None
     for _ in range(count):
         command, size = struct.unpack('<II', data[offset:offset + 8])
         body = bytearray(data[offset:offset + size])
@@ -80,6 +80,8 @@ def drop_signature(data):
         else:
             if command == 0x19 and bytes(body[8:24]).rstrip(b'\0') == b'__LINKEDIT':
                 linkedit = body
+            if command == 0x2:       # LC_SYMTAB
+                strings_end = sum(struct.unpack('<II', body[16:24]))
             commands.append(body)
         offset += size
     if signature is None:
@@ -88,6 +90,11 @@ def drop_signature(data):
     file_offset, file_size = struct.unpack('<QQ', linkedit[40:56])
     if start + size != len(data) or file_offset + file_size != len(data):
         sys.exit('the signature is not at the end of the file')
+    # 署名の前には位置合わせの余白がある。文字列表の終わりがファイルの終わりでないと、
+    # Xcode の bitcode_strip が失敗するので、余白も取り除く。
+    if strings_end is None or not 0 <= start - strings_end < 16 or any(data[strings_end:start]):
+        sys.exit('unexpected data before the signature')
+    start = strings_end
     remaining = start - file_offset
     struct.pack_into('<Q', linkedit, 48, remaining)
     struct.pack_into('<Q', linkedit, 32, (remaining + 0x3FFF) & ~0x3FFF)
