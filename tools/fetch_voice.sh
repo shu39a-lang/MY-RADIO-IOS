@@ -21,5 +21,6 @@ find "$OUT/voicevox_onnxruntime.xcframework" -path '*.framework/Info.plist' | wh
   perl -0pi -e 's{(<key>CFBundleIdentifier</key>\s*<string>)([^<]*)}{my ($k,$v)=($1,$2); $v =~ tr/_/-/; $k.$v}e' "$plist"
 done
 if grep -rA1 --include=Info.plist CFBundleIdentifier "$OUT" | grep '<string>' | sed 's/.*<string>//' | grep -q _; then echo "invalid identifier remains" >&2; exit 1; fi
+python3 tools/normalize_frameworks.py
 tar xzf "$TMP/dic.tgz" -C "$OUT/voice"; mv "$TMP/n0.vvm" "$OUT/voice/"
 ls "$OUT" "$OUT/voice"
