@@ -12,9 +12,10 @@ final class RadioPlaybackTests: XCTestCase, WKNavigationDelegate, WKScriptMessag
     private var finished: XCTestExpectation!
     private var spoken: [String] = []
     private var saved: [String] = []
+    private var planRequests = 0
 
     private func openPage(initialScript: String = "") async throws {
-        spoken = []; saved = []
+        spoken = []; saved = []; planRequests = 0
         loaded = expectation(description: "Radio page loaded")
         finished = expectation(description: "Program completed")
         let configuration = WKWebViewConfiguration()
@@ -39,6 +40,7 @@ final class RadioPlaybackTests: XCTestCase, WKNavigationDelegate, WKScriptMessag
         let id = payload["id"] as? Int ?? 0
         var callback: String?
         switch type {
+        case "planUse": planRequests += 1
         case "persistHistory":
             saved.append(payload["value"] as? String ?? "")
             callback = "window.radioHistorySaved({id:\(id),ok:true})"
@@ -71,6 +73,18 @@ final class RadioPlaybackTests: XCTestCase, WKNavigationDelegate, WKScriptMessag
         XCTAssertFalse(saved.isEmpty)
         let log = try await web.evaluateJavaScript("document.getElementById('log').textContent") as? String ?? ""
         XCTAssertFalse(log.contains("保存できません"))
+    }
+
+    func testLockedPlanAsksFirstAndResumesAfterPurchase() async throws {
+        try await openPage(initialScript: "window.__radioPlan={locked:true,end:0,text:'7日間無料で始める・購入する'};")
+        defer { web.configuration.userContentController.removeScriptMessageHandler(forName: "radio"); web = nil }
+        _ = try await web.evaluateJavaScript("document.getElementById('play').click(); true")
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(planRequests, 1)
+        XCTAssertTrue(spoken.isEmpty)
+        _ = try await web.evaluateJavaScript("radioPlan({locked:false,end:0,text:''}); radioPlanResume(); true")
+        await fulfillment(of: [finished], timeout: 20)
+        XCTAssertGreaterThan(spoken.count, 3)
     }
 
     func testFreshInstallPlaysWithoutNewsOrAI() async throws { try await verifyProgram() }

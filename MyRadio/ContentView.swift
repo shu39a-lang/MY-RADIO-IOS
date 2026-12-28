@@ -6,6 +6,7 @@ import UserNotifications
 import AlarmKit
 import AppIntents
 import FoundationModels
+import Combine
 
 
 // 0.54: Content-based episode history, distinct editorial subjects, no cycling of recorded scripts.
@@ -96,10 +97,16 @@ struct ListenToRadioIntent: LiveActivityIntent {
 
 
 struct ContentView: View {
+    @StateObject private var purchases = PurchaseStore.shared
+
     var body: some View {
         MyRadioHTMLView()
             .ignoresSafeArea(.container, edges: .bottom)
             .preferredColorScheme(.dark)
+            .task { purchases.start() }
+            .sheet(isPresented: $purchases.showPaywall, onDismiss: { purchases.paywallClosed() }) {
+                PaywallView().environmentObject(purchases)
+            }
     }
 }
 
@@ -122,6 +129,10 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             let source = "window.__myradioSaved=Object.fromEntries(" + literal + ".map(e=>[e.key,e.value]));try{for(const e of " + literal + "){if(e.key!=='myradio_unique_v1')localStorage.setItem(e.key,e.value)}}catch(e){}"
             controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
+        if let bytes = try? JSONSerialization.data(withJSONObject: PurchaseStore.shared.pageState),
+           let literal = String(data: bytes, encoding: .utf8) {
+            controller.addUserScript(WKUserScript(source: "window.__radioPlan=" + literal, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         config.userContentController = controller
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false
@@ -129,6 +140,7 @@ private struct MyRadioHTMLView: UIViewRepresentable {
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.navigationDelegate = context.coordinator
         context.coordinator.web = web
+        context.coordinator.watchPlan()
         UNUserNotificationCenter.current().delegate = context.coordinator
         // All display content and articles are compiled into ContentView.swift.
         // This removes the fragile external radio.html copy-resource requirement.
@@ -163,6 +175,32 @@ private struct MyRadioHTMLView: UIViewRepresentable {
 
         private let alarmID = UUID(uuidString: "68AB4C19-D435-442F-B062-B9E0B944723C")!
         private var alarmTask: Task<Void, Never>?
+        private var planWatch: AnyCancellable?
+
+        /// Keeps the page informed whether the trial or the purchase allows listening.
+        @MainActor func watchPlan() {
+            planWatch = PurchaseStore.shared.objectWillChange
+                .merge(with: NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification).map { _ in () })
+                .debounce(for: .milliseconds(50), scheduler: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    Task { @MainActor in self?.sendPlan() }
+                }
+        }
+        @MainActor private func sendPlan() {
+            guard let data = try? JSONSerialization.data(withJSONObject: PurchaseStore.shared.pageState),
+                  let value = String(data: data, encoding: .utf8) else { return }
+            web?.evaluateJavaScript("window.radioPlan&&window.radioPlan(" + value + ")", completionHandler: nil)
+        }
+        /// Runs a broadcast now, or after the trial starts or the purchase completes.
+        private func runWhenAllowed(_ script: String) {
+            Task { @MainActor [weak self] in
+                PurchaseStore.shared.use {
+                    self?.sendPlan()
+                    self?.web?.evaluateJavaScript(script, completionHandler: nil)
+                }
+            }
+        }
+
         override init() {
             super.init(); speech.delegate = self
             NeuralVoice.shared.warmUp()
@@ -215,7 +253,7 @@ private struct MyRadioHTMLView: UIViewRepresentable {
                 UserDefaults.standard.set(false, forKey: "radio.alarm.launch")
                 if #available(iOS 26.0, *) { try? AlarmManager.shared.stop(id: self.alarmID) }
                 let feature = UserDefaults.standard.bool(forKey: "radio.alarm.feature")
-                self.web?.evaluateJavaScript(feature ? "startProgram()" : "startRadio()", completionHandler: nil)
+                self.runWhenAllowed(feature ? "startProgram()" : "startRadio()")
             }
         }
         private func alarmStatus(_ text: String) {
@@ -265,6 +303,8 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             case "newsLookup": lookupNews(payload)
             case "dayLookup": lookupDay(payload)
             case "aiStatus": sendAIStatus()
+            case "planUse": runWhenAllowed("window.radioPlanResume()")
+            case "planOpen": Task { @MainActor in PurchaseStore.shared.openPaywall() }
             case "weatherLookup": lookupWeather(payload)
             case "music":
                 let action = payload["action"] as? String ?? "stop"
@@ -882,7 +922,7 @@ private struct MyRadioHTMLView: UIViewRepresentable {
                     if self.web?.isLoading == true || self.web == nil {
                         self.pendingLaunchFromNotification = true
                     } else {
-                        self.web?.evaluateJavaScript("startRadio()", completionHandler: nil)
+                        self.runWhenAllowed("startRadio()")
                     }
                 }
             }
@@ -912,6 +952,7 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             alarmStatus(UserDefaults.standard.string(forKey: "radio.alarm.status") ?? "未設定")
             launchAlarmRadio()
             sendAIStatus()
+            Task { @MainActor [weak self] in self?.sendPlan() }
             // Load the voice list while the screen opens, not after the Play tap.
             let japanese = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("ja") }
             cachedJapaneseVoices = japanese
@@ -923,7 +964,7 @@ private struct MyRadioHTMLView: UIViewRepresentable {
             }
             if pendingLaunchFromNotification {
                 pendingLaunchFromNotification = false
-                webView.evaluateJavaScript("startRadio()", completionHandler: nil)
+                runWhenAllowed("startRadio()")
             }
         }
     }
@@ -1095,6 +1136,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 
   <button class="big" id="play">▶ ラジオを始める</button>
   <p class="note" id="onair" style="text-align:center;margin:8px 0 14px"></p>
+  <button class="btn" id="plan" style="width:100%;margin:0 0 14px" hidden></button>
 
   <div class="card" id="logcard" hidden>
     <h2>放送中のことば</h2>
@@ -2399,6 +2441,26 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshWea
 const renderTopicButtons=renderTopics;
 renderTopics=function(){renderTopicButtons();renderYou()};
 refreshWeather();
+
+// Trial and purchase. The app decides; the page only asks before starting a broadcast.
+let plan=window.__radioPlan||{locked:false,end:0,text:''},planTarget=null,planPass=false;
+const PLAN_BUTTONS='#play,#pplay,#preview,#lineupplay,#reqgo,#reqhist button,#chs button,#arm,#test';
+function planLocked(){return !!plan.locked||(plan.end>0&&Date.now()>=plan.end)}
+function planStops(target){
+ if(planPass||!target||!hasNative()||!planLocked())return false;
+ if(playing&&(target.id==='play'||target.id==='pplay'))return false;
+ planTarget=target;sendNative({type:'planUse'});return true;
+}
+function renderPlan(){$('plan').textContent=plan.text||'';$('plan').hidden=!plan.text}
+window.radioPlan=function(next){plan=next;renderPlan()};
+window.radioPlanResume=function(){
+ const target=planTarget;planTarget=null;if(!target)return;
+ planPass=true;try{target.click()}finally{planPass=false}
+};
+document.addEventListener('click',e=>{if(planStops(e.target.closest(PLAN_BUTTONS))){e.preventDefault();e.stopImmediatePropagation()}},true);
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='req'&&planStops($('reqgo'))){e.preventDefault();e.stopImmediatePropagation()}},true);
+$('plan').onclick=()=>sendNative({type:'planOpen'});
+renderPlan();
 
 renderReq();
 renderChs();

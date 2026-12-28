@@ -38,7 +38,9 @@ workflows:
           s = p.read_text()
           old = "CURRENT_PROJECT_VERSION: '1'"
           assert old in s
-          p.write_text(s.replace(old, "CURRENT_PROJECT_VERSION: '" + os.environ["BUILD_NUMBER"] + "'", 1))
+          # 有料アプリのころ(100000未満)に買った人を見分けるため、小さくしない
+          number = 100000 + int(os.environ["BUILD_NUMBER"])
+          p.write_text(s.replace(old, "CURRENT_PROJECT_VERSION: '" + str(number) + "'", 1))
           PY
           xcodegen generate
       - name: Apply Apple signing profile
