@@ -66,6 +66,37 @@ def set_minimum(data):
     return bytes(data)
 
 
+def drop_signature(data):
+    """配布元の署名を外す。残すと、Xcode が署名し直すときに古い識別名を引き継ぎ、
+    Info.plist の識別名と合わずに App Store で断られる（90334）。"""
+    data = bytearray(data)
+    count, total = struct.unpack('<II', data[16:24])
+    offset, commands, linkedit, signature = 32, [], None, None
+    for _ in range(count):
+        command, size = struct.unpack('<II', data[offset:offset + 8])
+        body = bytearray(data[offset:offset + size])
+        if command == 0x1D:      # LC_CODE_SIGNATURE
+            signature = struct.unpack('<II', body[8:16])
+        else:
+            if command == 0x19 and bytes(body[8:24]).rstrip(b'\0') == b'__LINKEDIT':
+                linkedit = body
+            commands.append(body)
+        offset += size
+    if signature is None:
+        return bytes(data)
+    start, size = signature
+    file_offset, file_size = struct.unpack('<QQ', linkedit[40:56])
+    if start + size != len(data) or file_offset + file_size != len(data):
+        sys.exit('the signature is not at the end of the file')
+    remaining = start - file_offset
+    struct.pack_into('<Q', linkedit, 48, remaining)
+    struct.pack_into('<Q', linkedit, 32, (remaining + 0x3FFF) & ~0x3FFF)
+    merged = b''.join(bytes(c) for c in commands)
+    data[32:32 + total] = merged + bytes(total - len(merged))
+    struct.pack_into('<II', data, 16, count - 1, len(merged))
+    return bytes(data[:start])
+
+
 frameworks = sorted(root.glob('Vendor/*.xcframework/ios-arm64/*.framework'))
 if len(frameworks) != 2:
     sys.exit('expected 2 device frameworks, found %d' % len(frameworks))
@@ -75,5 +106,5 @@ for framework in frameworks:
     values['MinimumOSVersion'] = '%d.%d' % (major, minor)
     info.write_bytes(plistlib.dumps(values))
     binary = framework / values['CFBundleExecutable']
-    binary.write_bytes(set_minimum(thin(binary.read_bytes())))
+    binary.write_bytes(drop_signature(set_minimum(thin(binary.read_bytes()))))
     print(framework.name, 'minimum iOS', values['MinimumOSVersion'])
