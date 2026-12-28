@@ -97,6 +97,27 @@ jobs:
         run: |
           DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys,re; d=json.load(sys.stdin)["devices"]; runtimes=sorted(d,key=lambda s:tuple(map(int,re.findall(r"[0-9]+",s))),reverse=True); candidates=[x for runtime in runtimes for x in d[runtime] if x["name"].startswith("iPad")]; print(next((x["udid"] for x in candidates if "Air" in x["name"]),candidates[0]["udid"]))')
           xcodebuild -project MyRadio.xcodeproj -scheme MyRadio -configuration Debug -retry-tests-on-failure -destination-timeout 180 -destination "platform=iOS Simulator,id=$DEVICE_ID" CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES -parallel-testing-enabled NO test
+  # Compile only, on other Mac runners, for when the full check has to queue.
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.3'
+      - name: Prepare
+        run: |
+          brew install xcodegen
+          bash tools/fetch_voice.sh
+          xcodegen generate
+      - name: Compile release app for iPhone
+        run: |
+          set -o pipefail
+          xcodebuild -project MyRadio.xcodeproj -scheme MyRadio -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build | grep -E "error:|warning: .*(PurchaseStore|PaywallView)|BUILD"
   api:
     runs-on: ubuntu-latest
     steps:
