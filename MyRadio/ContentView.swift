@@ -1060,8 +1060,6 @@ h2{font-size:14px;margin:0 0 10px;color:var(--mute);font-weight:600}
 button{font:inherit;color:inherit;cursor:pointer}
 .chip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:8px 14px;font-size:15px}
 .chip.on{background:var(--acc);color:var(--onacc);border-color:var(--acc)}
-.voices{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.voices .chip{border-radius:12px;text-align:center}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 input[type=time]{font:inherit;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
 .btn{border:0;border-radius:12px;padding:10px 14px;background:var(--soft);font-size:15px}
@@ -1109,7 +1107,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
  .hero h1{font-family:Georgia,"Times New Roman",serif;letter-spacing:.07em;color:#ffe0aa;font-weight:700;font-size:31px;}
  .hero .sub{color:#f0cba3;font-size:12px;}
  h2{color:#e0b994}.card{border-radius:12px;box-shadow:0 6px 22px #00000025;}
- .chip{border-radius:7px}.voices .chip{border-radius:7px}.big{border-radius:10px}.btn{border-radius:8px}
+ .chip{border-radius:7px}.big{border-radius:10px}.btn{border-radius:8px}
  
 
 
@@ -1162,6 +1160,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
     <p id="casttoday" style="margin:0 0 10px;font-weight:700"></p>
     <p class="note" style="margin:0 0 8px">曜日ごとに、7組が交代で放送します。押すと、2人の声を聴けます。</p>
     <div id="castweek"></div>
+    <p class="note" style="margin:10px 0 0">リクエストと特集番組も、その日の2人が話します。音声：<a href="https://voicevox.hiroshiba.jp/nemo/" target="_blank" rel="noopener noreferrer">VOICEVOX Nemo</a></p>
   </div>
 
   <div class="card">
@@ -1177,13 +1176,6 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
     <div class="status" id="reqstatus" role="status" aria-live="polite"></div>
     <div id="reqsource" class="note" style="margin-top:6px"></div>
     <div class="chips" id="reqhist" style="margin-top:10px"></div>
-  </div>
-
-  <div class="card">
-    <h2>声を選ぶ</h2>
-    <div class="voices" id="voices"></div>
-    <div class="row" style="margin-top:10px"><button class="btn" id="sample">この声で試し聴き</button></div>
-    <p class="note">番組の2人の声は、曜日ごとに変わります。上の声は、リクエストと特集番組で使います。<br>音声：<a href="https://voicevox.hiroshiba.jp/nemo/" target="_blank" rel="noopener noreferrer">VOICEVOX Nemo</a></p>
   </div>
 
   <div class="card">
@@ -1234,17 +1226,11 @@ const TOPICS={
  sports:{n:"スポーツ",e:"🏅",t:["近代オリンピックの第1回大会は、1896年にアテネで開かれました。","マラソンの42.195キロは、1908年のロンドン大会の距離がもとになっています。"]},
  econ:{n:"経済",e:"📈",t:["日本の株式取引所の歴史は古く、東京株式取引所は1878年に設立されました。","日経平均株価は、1949年から算出されています。"]}
 };
-const STYLES=[
- {id:"f1",n:"👩 女性・標準",g:"f",pitch:1.0,rate:1.0},
- {id:"f2",n:"👩 女性・明るい",g:"f",pitch:1.10,rate:1.0},
- {id:"m1",n:"👨 男性・標準",g:"m",pitch:1.0,rate:1.0},
- {id:"m2",n:"👨 男性・落ち着き",g:"m",pitch:0.95,rate:0.94}
-];
 const FEM=/kyoko|haruka|ayumi|sayaka|nanami|mizuki|female|o-ren|google 日本語/i;
 const MAL=/otoya|ichiro|keita|hattori|takumi|male/i;
-let sel=new Set(["tech","game","travel"]),styleId="f1",playing=false,alarmAt=null,alarmDaily=false,ctx=null,wake=null;
-try{const s=JSON.parse((window.__myradioSaved?.myradio ?? localStorage.getItem("myradio"))||"{}");if(Array.isArray(s?.sel))sel=new Set(s.sel.filter(k=>Object.hasOwn(TOPICS,k)));if(STYLES.some(v=>v.id===s?.styleId))styleId=s.styleId;if(s.time)document.getElementById("time").value=s.time}catch(e){}
-function save(){const v=JSON.stringify({sel:[...sel],styleId,time:document.getElementById("time").value});try{localStorage.setItem("myradio",v)}catch(e){}persistNative("myradio",v)}
+let sel=new Set(["tech","game","travel"]),playing=false,alarmAt=null,alarmDaily=false,ctx=null,wake=null;
+try{const s=JSON.parse((window.__myradioSaved?.myradio ?? localStorage.getItem("myradio"))||"{}");if(Array.isArray(s?.sel))sel=new Set(s.sel.filter(k=>Object.hasOwn(TOPICS,k)));if(s.time)document.getElementById("time").value=s.time}catch(e){}
+function save(){const v=JSON.stringify({sel:[...sel],time:document.getElementById("time").value});try{localStorage.setItem("myradio",v)}catch(e){}persistNative("myradio",v)}
 const $=id=>document.getElementById(id);
 const hasNative=()=>!!window.webkit?.messageHandlers?.radio;
 function sendNative(msg){if(hasNative())window.webkit.messageHandlers.radio.postMessage(msg)}
@@ -1273,11 +1259,9 @@ window.radioVolumeNotice=function(){
  const p=document.createElement('p');p.className='note';p.textContent='🔇 iPhoneの音量が0になっています。横のボタンで音量を上げてください。';
  $('logcard').hidden=false;$('log').prepend(p);
 };
-window.radioNativeVoices=function(list){window.nativeRadioVoiceList=list; if(typeof fillDev==="function")fillDev()};
+window.radioNativeVoices=function(list){window.nativeRadioVoiceList=list};
 function renderTopics(){$("topics").innerHTML="";for(const k in TOPICS){const b=document.createElement("button");b.className="chip"+(sel.has(k)?" on":"");b.textContent=TOPICS[k].e+" "+TOPICS[k].n;b.onclick=()=>{sel.has(k)?sel.delete(k):sel.add(k);save();renderTopics()};$("topics").appendChild(b)}}
-function renderVoices(){$("voices").innerHTML="";STYLES.forEach(s=>{const b=document.createElement("button");b.className="chip"+(s.id===styleId?" on":"");b.textContent=s.n;b.onclick=()=>{styleId=s.id;save();renderVoices();speakOne("こんにちは。この声でお届けします。")};$("voices").appendChild(b)})}
-function style(){return STYLES.find(s=>s.id===styleId)||STYLES[0]}
-function pickVoice(){const vs=(speechSynthesis.getVoices()||[]).filter(v=>/^ja/i.test(v.lang));const g=style().g;return vs.find(v=>(g==="f"?FEM:MAL).test(v.name))||vs.find(v=>!(g==="f"?MAL:FEM).test(v.name))||vs[0]||null}
+function pickVoice(male){const vs=(speechSynthesis.getVoices()||[]).filter(v=>/^ja/i.test(v.lang));return vs.find(v=>(male?MAL:FEM).test(v.name))||vs.find(v=>!(male?FEM:MAL).test(v.name))||vs[0]||null}
 // Native and browser ranges use UTF-16 offsets in the exact spoken text.
 let speechFollow=null;
 function followSpokenText(text,id){
@@ -1310,16 +1294,16 @@ function utter(text,done){
   browserSpeechGeneration++;
   if("speechSynthesis" in window)speechSynthesis.cancel();
   nativeDone.clear();
-  const s=style();const id=++nativeID;
+  const id=++nativeID;
   nativeDone.set(id,done);
   followSpokenText(text,id);
-  const delay=speechLead,who=talker,neural=neuralVoice(text,who);speechLead=0;talker=null;
-  sendNative({type:"speak",id,text,delay,...(who?{who,male:!!cast[who]?.m}:{}),...(neural?{neural}:{}),gender:s.g,pitch:1.0,rate:Math.min(s.rate,1.0),voiceID:devVoice||""});
+  const delay=speechLead,who=talker||narrator(),neural=neuralVoice(text,who);speechLead=0;talker=null;
+  sendNative({type:"speak",id,text,delay,who,male:cast[who].m,...(neural?{neural}:{}),gender:cast[who].m?"m":"f",pitch:1.0,rate:1.0,voiceID:""});
   return;
  }
  const generation=++browserSpeechGeneration;
  speechSynthesis.cancel();
- const u=new SpeechSynthesisUtterance(text);u.lang="ja-JP";const v=pickVoice();if(v)u.voice=v;const s=style();u.pitch=1.0;u.rate=0.88*Math.max(0.9,Math.min(s.rate,1.0));
+ const u=new SpeechSynthesisUtterance(text);u.lang="ja-JP";const v=pickVoice(cast[talker||narrator()].m);talker=null;if(v)u.voice=v;u.pitch=1.0;u.rate=0.88;
  let completed=false;
  const finish=()=>{if(completed||generation!==browserSpeechGeneration)return;completed=true;setTimeout(()=>{if(generation===browserSpeechGeneration)done()},320)};
  followSpokenText(text,'browser:'+generation);
@@ -1379,20 +1363,17 @@ function currentWeatherLine(){try{return weatherData&&weatherData.code===you.pre
 // Music is played by the app itself. The following speech waits "lead" seconds.
 let speechLead=0;
 // VOICEVOX Nemo voices bundled with the app. Two hosts an octave apart, and one per style.
-const NEURAL_CAST={
- haru:{style:10007,speed:1.12,intonation:1.25,pitch:0},gen:{style:10000,speed:1.03,intonation:1.1,pitch:-0.02},
- f1:{style:10005,speed:1.05,intonation:1.1,pitch:0},f2:{style:10007,speed:1.15,intonation:1.25,pitch:0.01},f3:{style:10003,speed:0.95,intonation:1,pitch:0},
- m1:{style:10001,speed:1.05,intonation:1.1,pitch:0},m2:{style:10000,speed:1,intonation:1.05,pitch:-0.02},m3:{style:10002,speed:1.12,intonation:1,pitch:0},
- m4:{style:10000,speed:0.88,intonation:1,pitch:-0.02},k1:{style:10001,speed:1.2,intonation:1.25,pitch:0}
-};
+// The day's pair is filled in by setCast().
+const NEURAL_CAST={haru:null,gen:null};
+// Requests and special programs: the pair takes turns, one item each.
+function narrator(){return activeSegment>=0&&activeSegment%2===0?'gen':'haru'}
 // Readings the voice engine gets wrong. Only the spoken text changes, not the screen.
 function voiceReading(text){
  return text.replace(/金星/g,'きんせい').replace(/勝った/g,'かった').replace(/間があり/g,'まがあり').replace(/何の日/g,'なんのひ').replace(/何だろう/g,'なんだろう')
   .replace(/何の列/g,'なんの列').replace(/([たるの])方([はのがもに])/g,'$1かた$2').replace(/([たる])分、/g,'$1ぶん、').replace(/一行/g,'いちぎょう').replace(/初V/gi,'初ブイ');
 }
-// The hosts always use the new voices; other programs do too unless a device voice was chosen.
 function neuralVoice(text,who){
- const cast=NEURAL_CAST[who]||(devVoice?null:NEURAL_CAST[styleId]);
+ const cast=NEURAL_CAST[who||narrator()];
  return cast?{...cast,text:voiceReading(pronunciationText(text))}:null;
 }
 function prepareVoices(lines){
@@ -1431,7 +1412,6 @@ $("test").onclick=()=>arm(10000,false);
 $("disarm").onclick=()=>{alarmAt=null;sendNative({type:"cancelAlarm"});status()};
 $("time").onchange=save;
 $("play").onclick=()=>{playing?stopRadio():(ensureAudio(),startRadio())};
-$("sample").onclick=()=>speakOne("おはようございます。マイラジオです。今日も一緒に楽しみましょう。");
 if(hasNative() || "speechSynthesis" in window){if("speechSynthesis" in window)speechSynthesis.onvoiceschanged=()=>{}}else{$("play").disabled=true;$("play").textContent="このブラウザは音声読み上げに未対応です"}
 const PROG={ch:[
 {h:"第1章、経済の大きな流れを見る目",x:"ここからは、経済と株の特集をお届けします。まずは、経済の大きな流れを見るための、基本の考え方からお話しします。経済は、とても大きな生き物のようなものです。景気が良くなると、会社の売り上げが増え、働く人のお給料が上がり、人々がたくさんお金を使うようになります。お金が使われると、また会社の売り上げが増えます。この良い循環が続く時期を、好景気といいます。反対に、物が売れなくなると、会社は仕事を減らし、お給料も伸びにくくなり、さらに物が売れなくなります。これが不景気です。景気は、このように良い時期と悪い時期をくり返しながら、長い目で見ると少しずつ成長していきます。この景気の流れを読むときに、特に大切なものが三つあります。一つ目は、金利です。金利とは、お金を借りるときの値段のことです。金利が低いと、会社も個人もお金を借りやすくなり、投資や買い物が増えて、景気を後押しします。金利が上がると、借りるお金の負担が重くなるので、景気の熱を冷ます働きをします。二つ目は、物価です。物の値段が全体として上がっていく状態を、インフレといいます。ほどよいインフレは、経済が元気な証拠ですが、給料の伸びを超えて物価が上がると、暮らしは苦しくなります。三つ目は、為替です。円とドルなど、お金同士の交換比率のことです。円安になると、海外で稼ぐ輸出企業の利益が増えやすい一方で、輸入する原材料や燃料の値段が上がります。円高になると、その反対のことが起こります。この、金利、物価、為替の三つが、今どちらに向かっているのかを見るだけでも、ニュースで流れる経済の話が、ぐっと分かりやすくなります。経済の話が難しく感じるときは、まずこの三つに立ち返ってみてください。"},
@@ -1553,22 +1533,6 @@ money:{n:"お金の知識",e:"💰",t:["複利とは、利息にさらに利息�
 car:{n:"乗り物",e:"🚗",t:["電気自動車は、エンジンの代わりにモーターで走ります。"]},
 art:{n:"アート",e:"🎨",t:["ゴッホは、生きている間にほとんど絵が売れなかったといわれています。"]}
 });
-STYLES.length=0;STYLES.push(
-{id:"f1",n:"👩 お姉さん",g:"f",pitch:1.0,rate:1.0},
-{id:"f2",n:"🌟 女性・明るい",g:"f",pitch:1.0,rate:1.2},
-{id:"f3",n:"🌙 おだやかな女性",g:"f",pitch:1.0,rate:0.94},
-{id:"m1",n:"👨 青年",g:"m",pitch:1.0,rate:1.0},
-{id:"m2",n:"🎩 男性・落ち着き",g:"m",pitch:1.0,rate:0.94},
-{id:"m3",n:"📢 アナウンサー",g:"m",pitch:1.0,rate:1.15},
-{id:"m4",n:"👨 男性・ゆっくり",g:"m",pitch:1.0,rate:0.9},
-{id:"k1",n:"👨 男性・軽快",g:"m",pitch:1.0,rate:1.15}
-);
-let devVoice="";try{devVoice=(window.__myradioSaved?.myradio_dv ?? localStorage.getItem("myradio_dv"))||""}catch(e){}
-function pickVoice(){const vs=(speechSynthesis.getVoices()||[]).filter(v=>/^ja/i.test(v.lang));if(devVoice){const d=vs.find(v=>v.voiceURI===devVoice);if(d)return d}const g=style().g;return vs.find(v=>(g==="f"?FEM:MAL).test(v.name))||vs.find(v=>!(g==="f"?MAL:FEM).test(v.name))||vs[0]||null}
-function fillDev(){const sl=$("devv");if(!sl)return;const vs=hasNative() ? (window.nativeRadioVoiceList||[]) : (speechSynthesis.getVoices()||[]).filter(v=>/^ja/i.test(v.lang));sl.innerHTML="";sl.add(new Option("新しい声（おすすめ）",""));vs.forEach(v=>sl.add(new Option(v.name,v.voiceURI)));sl.value=devVoice||"";const hasM=vs.some(v=>v.gender==="male"||MAL.test(v.name));$("vnote").textContent=hasNative()?"「新しい声」は、上で選んだ声をそのまま使います。ほかを選ぶと、iPhone内蔵の声になります。":vs.length?(hasM?"":"男性の声がこの端末に見つかりません。端末の日本語音声により選択できる声が異なります。「設定」→「アクセシビリティ」→「読み上げコンテンツ」→「声」→「日本語」から男性の声を追加すると、本物の男性の声になります。"):"日本語の声を読み込み中です。"}
-function renderVoices(){$("voices").innerHTML="";STYLES.forEach(s=>{const b=document.createElement("button");b.className="chip"+(s.id===styleId?" on":"");b.textContent=s.n;b.onclick=()=>{styleId=s.id;save();renderVoices();speakOne("こんにちは。この声でお届けします。")};$("voices").appendChild(b)});fillDev()}
-(function(){const d=document.createElement("div");d.innerHTML='<div class="row" style="margin-top:10px"><select id="devv" style="width:100%;font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)"></select></div><p class="note" id="vnote"></p>';$("voices").after(d);$("devv").onchange=e=>{devVoice=e.target.value;try{localStorage.setItem("myradio_dv",devVoice);persistNative("myradio_dv",devVoice)}catch(x){}speakOne("こんにちは。この声でお届けします。")}})();
-if("speechSynthesis" in window)speechSynthesis.onvoiceschanged=fillDev;setTimeout(fillDev,1200);
 function renderReq(){$('reqhist').textContent='';reqStatus('')}
 // One visible response for every tap; built-in stories work without internet.
 // When the iPhone has internet, read the introduction of a related Wikipedia article.
@@ -2192,7 +2156,7 @@ function playPrepared(){
     if(token!==dailyRun||!playing)return;
     if(closing.length){sayLine(closing.shift(),sayGoodbye);prepareVoices([...closing,{text:RADIO_FINAL_GOODBYE,who:'haru'}]);return;}
     const p=document.createElement('p');p.textContent=RADIO_FINAL_GOODBYE;$('log').appendChild(p);
-    if(showMode){hostLabel(p,'haru');talker='haru';}
+    hostLabel(p,'haru');talker='haru';
     utter(RADIO_FINAL_GOODBYE,()=>{
      if(token!==dailyRun||!playing)return;
      radioEnding=true;stopRadio();$('lineupstatus').textContent='番組終了。新しい内容を聴くには番組を作り直してください。';
@@ -2252,7 +2216,7 @@ function playPrepared(){
    const text=removeMidProgramGoodbye(lines[lineIndex++]);
    if(!text){queueMicrotask(speakNext);return;}
    heardSentences.push(...(text.match(/[^。！？!?]+[。！？!?]*/g)||[]));
-   const p=document.createElement('p');p.textContent=text;$('log').appendChild(p);utter(text,speakNext);
+   const p=document.createElement('p');p.textContent=text;hostLabel(p,narrator());$('log').appendChild(p);utter(text,speakNext);
    prepareVoices(lines.slice(lineIndex,lineIndex+2).map(text=>({text:removeMidProgramGoodbye(text)})));
   };
   // A short chime marks each new topic; headlines within one topic flow together.
@@ -2304,7 +2268,7 @@ function playPrepared(){
   if(token!==dailyRun||!playing)return;
   let text='';while(openings.length&&!text)text=openings.shift()();
   if(!text){nextPrepared=advance;advance();return;}
-  const p=document.createElement('p');p.textContent=text;$('log').appendChild(p);utter(text,speakOpening);
+  const p=document.createElement('p');p.textContent=text;hostLabel(p,narrator());$('log').appendChild(p);utter(text,speakOpening);
  };
  speakOpening();
 }
@@ -2314,7 +2278,7 @@ $('preview').onclick=()=>{$('logcard').hidden=false;playFresh(radioTopics().map(
 // Faster first sound: all online lookups happen while prepared offline speech plays.
 // Preview mode still waits and builds a complete, editable lineup before playback.
 async function playFresh(specs,feature=false,preview=false){
- showMode=false;
+ showMode=false;setCast();renderCast();
  stopRadio();preparedSegments=[];
  const startingToken=dailyRun;
  if(!specs.length)return;
@@ -2483,7 +2447,7 @@ renderPlan();
 
 renderReq();
 renderChs();
-renderTopics();renderVoices();
+renderTopics();
 </script>
 <script data-show>
 \##(RadioCast.script)
