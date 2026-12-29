@@ -1,13 +1,14 @@
 // 番組の台本と進行。ContentView.swift の画面に続けて読み込まれる。
 enum RadioShow {
     static let script = ##"""
-// ハルとゲンの2人番組。H=ハル、G=ゲン、@=次の一言の前の効果音または間（秒）。
+// 2人番組。H=聞き役、G=物知り役（名前と声は RadioCast が曜日ごとに決める）。@=次の一言の前の効果音または間（秒）。
 function script(text){
  const out=[];let cue=null;
  for(const raw of text.trim().split('\n')){
   const s=raw.trim();if(!s)continue;
   if(s[0]==='@'){cue=s.slice(1);continue;}
-  out.push({who:s[0]==='G'?'gen':'haru',text:s.slice(2).trim(),cue});cue=null;
+  const who=s[0]==='G'?'gen':'haru';
+  out.push({who,text:castLine(s.slice(2).trim(),who),cue});cue=null;
  }
  return out;
 }
@@ -387,7 +388,7 @@ space:[`H:宇宙のニュースを聞くと、今日の悩みが小さく見え�
 G:冷蔵庫のプリンを食べられた件も？
 H:それは宇宙より大きい。
 G:見上げる時間を一分つくるだけでも、気分は変わりますよ。`,
-`G:「{w}」と聞くと、少年の顔になってしまいます。
+`G:「{w}」と聞くと、子どもの顔になってしまいます。
 H:ゲンさん、声だけでも分かったよ。
 G:遠くを知ろうとする人たちがいる。それだけで、少し元気が出ます。
 H:私はまず、部屋の隅を探査するね。片方の靴下が行方不明で。`],
@@ -396,7 +397,7 @@ G:大きな数字も、最後は、スーパーのレジにたどり着きます
 H:じゃあ私は、レジの前線で戦ってるんだ。
 G:ただ、一日の動きだけで先のことは分かりません。慌てず、長い目で見たいですね。`,
 `G:お金の話は、難しい顔でされがちですが、要するに、毎日の買い物の話です。
-H:卵の値段で経済を感じる女、ハルです。
+H:卵の値段で経済を感じる人、ハルです。
 G:立派な経済記者ですよ。
 H:本日の現場は、特売コーナーからお送りしました。`],
 tech:[`H:「{w}」かあ。便利になるのはうれしいけど、覚えることも増えるんだよね。
@@ -542,10 +543,10 @@ function dojoItem(){
  const ids=PUNS.map((_,i)=>String(i)),picked=[];
  for(let i=0;i<3;i++)picked.push(PUNS[Number(take('pun',ids))]);
  const lines=script(DOJO_IN[Number(take('dojoIn',DOJO_IN.map((_,i)=>String(i))))]);
- picked.forEach((p,i)=>lines.push({who:'gen',text:(i?'では、次。':'では、参ります。')+p[0]+'。',cue:i?null:'0.4'},{who:'haru',text:p[1].replace(/([^？！])$/,'$1。')+p[2]+'点。',cue:'rim'}));
+ picked.forEach((p,i)=>lines.push({who:'gen',text:(i?'では、次。':'では、参ります。')+p[0]+'。',cue:i?null:'0.4'},{who:'haru',text:castLine(p[1].replace(/([^？！])$/,'$1。')+p[2]+'点。','haru'),cue:'rim'}));
  const best=String(Math.max(...picked.map(p=>Number(p[2]))));
  lines.push(...script(DOJO_OUT[Number(take('dojoOut',DOJO_OUT.map((_,i)=>String(i))))].replace('{n}',best)));
- return talkItem('ダジャレ道場','ゲンさんのダジャレ道場',lines,{jingle:'change'});
+ return talkItem('ダジャレ道場',cast.gen.n+'さんのダジャレ道場',lines,{jingle:'change'});
 }
 function quizItem(){
  const id=pickFresh('quiz',QUIZ.map(q=>q[0])),q=QUIZ.find(x=>x[0]===id);
@@ -604,7 +605,7 @@ function dayItem(text,d=new Date()){
  const id=pickFresh('day-'+label,events.map(e=>e.year+e.text)),e=events.find(x=>x.year+x.text===id);
  const ago=d.getFullYear()-e.year;
  const out=DAY_OUT[Number(take('dayOut',DAY_OUT.map((_,i)=>String(i)).filter(i=>ago>=80||!DAY_OUT[i].includes('まだいないね'))))].replaceAll('{y}',String(d.getFullYear()-e.year));
- return talkItem('今日は何の日',e.year+'年｜'+e.text,[{who:'haru',text:'ゲンさん、今日は何の日？'},{who:'gen',text:e.year+'年の'+label+'。'+e.text+'。そんな記録が残っています。'},...script(out)],
+ return talkItem('今日は何の日',e.year+'年｜'+e.text,[{who:'haru',text:cast.gen.n+'さん、今日は何の日？'},{who:'gen',text:e.year+'年の'+label+'。'+e.text+'。そんな記録が残っています。'},...script(out)],
   {use:['day-'+label,id],jingle:'change',credit:{title:label,url:'https://ja.wikipedia.org/wiki/'+encodeURIComponent(label)}});
 }
 let daySerial=0;const dayPending=new Map();
@@ -615,8 +616,8 @@ function fetchDayPage(d=new Date()){
 }
 // ---- 対応機種では、端末内AIがその見出し専用の掛け合いを書く。条件に合わなければ用意した台本を使う。
 function parseTalkAI(text,title){
- const lines=String(text||'').split('\n').map(s=>s.trim().match(/^[*・\-\s]*(ハル|ゲン)[*\s]*[：:]\s*(.+)$/)).filter(Boolean)
-  .map(m=>({who:m[1]==='ゲン'?'gen':'haru',text:m[2].replace(/[（(][^）)]*[）)]/g,'').replace(/[*「」]/g,'').trim(),cue:null})).filter(l=>l.text);
+ const lines=String(text||'').split('\n').map(s=>s.trim().match(new RegExp('^[*・\\-\\s]*('+cast.haru.n+'|'+cast.gen.n+')[*\\s]*[：:]\\s*(.+)$'))).filter(Boolean)
+  .map(m=>({who:m[1]===cast.gen.n?'gen':'haru',text:m[2].replace(/[（(][^）)]*[）)]/g,'').replace(/[*「」]/g,'').trim(),cue:null})).filter(l=>l.text);
  if(lines.length<3||lines.length>8||new Set(lines.map(l=>l.who)).size<2)return null;
  const norm=s=>s.normalize('NFKC'),all=lines.map(l=>l.text).join('');
  if(lines.some(l=>l.text.length>110)||NEWS_SERIOUS.test(all)||NEWS_SKIP.test(all)||/記事によると|記事では|取材|またお会い|今日はこれまで|https?:/.test(all))return null;
@@ -634,7 +635,8 @@ async function personalizeNews(items,token){
    const text=await new Promise((resolve,reject)=>{
     const id=++radioAISequence,timer=setTimeout(()=>{radioAIPending.delete(id);reject(Error('timeout'))},30000);
     radioAIPending.set(id,{resolve,reject,timer});
-    sendNative({type:'aiCompose',id,kind:'talk',title:item.title,source:item.title,publisher:item.news.source});
+    sendNative({type:'aiCompose',id,kind:'talk',title:item.title,source:item.title,publisher:item.news.source,
+     hostA:cast.haru.n,hostAStyle:cast.haru.p,hostB:cast.gen.n,hostBStyle:cast.gen.p});
    });
    const lines=parseTalkAI(text,item.title);
    if(lines&&!item.started&&token===dailyRun)item.lines=[...item.lines.slice(0,item.headCount),...lines];
@@ -642,7 +644,7 @@ async function personalizeNews(items,token){
  }
 }
 function openingLines(){
- const lines=[{who:'haru',text:greeting()},...script('H:ハルです。\nG:ゲンです。今日も、少しだけお付き合いください。')];
+ const lines=[{who:'haru',text:greeting()},...introLines()];
  return lines;
 }
 function weatherLines(){
@@ -654,10 +656,10 @@ function weatherLines(){
  return [{who:'gen',text},...script(say)];
 }
 async function playShow(preview=false){
- stopRadio();const starting=dailyRun;
+ stopRadio();setCast();renderCast();const starting=dailyRun;
  onlineLookupPending=true;waitingForOnlineBeforeGoodbye=false;preparedFeature=false;preparedAt=Date.now();showMode=true;
  const story=storyItem();
- preparedSegments=[netaItem(),story,dojoItem(),quizItem(),askItem()];
+ preparedSegments=[chatItem(),netaItem(),story,dojoItem(),quizItem(),askItem()];
  try{await saveUnique()}catch(e){if(starting!==dailyRun)return;onlineLookupPending=false;$('log').textContent='放送履歴を保存できませんでした。';return;}
  if(starting!==dailyRun)return;
  if(preview){$('log').textContent='今日のニュースを集めて、番組表を作っています。';renderLineup();}
@@ -680,6 +682,7 @@ async function playShow(preview=false){
   if(token===dailyRun){onlineLookupPending=false;if(waitingForOnlineBeforeGoodbye&&playing&&nextPrepared){waitingForOnlineBeforeGoodbye=false;nextPrepared();}}
  }
 }
+setCast();renderCast();
 startRadio=function(){playShow()};
 $('preview').onclick=()=>{$('logcard').hidden=false;playShow(true)};
 """##

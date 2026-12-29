@@ -2,15 +2,16 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
-const show=fs.readFileSync('MyRadio/RadioShow.swift','utf8').split('##"""')[1].split('"""##')[0];
+const castScript=fs.readFileSync('MyRadio/RadioCast.swift','utf8').split('##"""')[1].split('"""##')[0];
+const show=castScript+fs.readFileSync('MyRadio/RadioShow.swift','utf8').split('##"""')[1].split('"""##')[0];
 const main=fs.readFileSync('MyRadio/ContentView.swift','utf8');
 new vm.Script(show);
 function load(){
- const ctx=vm.createContext({URL,setTimeout,clearTimeout});
+ const ctx=vm.createContext({URL,setTimeout,clearTimeout,document:{addEventListener(){}}});
  const cut=(a,b)=>main.slice(main.indexOf(a),main.indexOf(b,main.indexOf(a)));
- vm.runInContext("const window={};let uniqueState={seen:{},newsTitles:[],talk:{}};let startRadio;const $=()=>({});function dateIndex(){return 7}"
+ vm.runInContext("const window={};let uniqueState={seen:{},newsTitles:[],talk:{}};let startRadio,playing=false;const $=id=>/^cast/.test(id)?null:({});function dateIndex(){return 7}"
   +cut('function readingText(','function pronunciationText(')+cut('function contentKey(','function articleKeys(')+cut('function headline(','const NEWS_MAX_AGE_MS')+cut('function unseenNews(','window.radioNewsDidFinish')
-  +show+';Object.assign(globalThis,{NETA,STORIES,PUNS,DOJO_IN,DOJO_OUT,QUIZ,ASK,TALK,NEWS_IN,DAY_OUT,NEWS_KINDS,script,state:uniqueState})',ctx);
+  +show+';Object.assign(globalThis,{NETA,STORIES,PUNS,DOJO_IN,DOJO_OUT,QUIZ,ASK,TALK,NEWS_IN,DAY_OUT,NEWS_KINDS,CASTS,castNow:()=>cast,script,state:uniqueState})',ctx);
  return ctx;
 }
 const news=(title,h=1,id=title)=>({id,title,source:'テスト新聞',url:'https://example.com/'+encodeURIComponent(id),publishedAt:Date.now()-h*3600000});
@@ -61,9 +62,41 @@ test('date page parser reads safe events only',()=>{
  assert.equal(c.dayItem(''),null);
 });
 test('AI dialogue is accepted only in format and without invented numbers',()=>{
- const c=load();const ok='ハル：わあ、すごい。\nゲン：20年は長いですね。\nハル：私は三日で飽きるのに。\nゲン：それも才能です。';
+ const c=load();c.setCast(new Date(2027,0,4));const ok='ハル：わあ、すごい。\nゲン：20年は長いですね。\nハル：私は三日で飽きるのに。\nゲン：それも才能です。';
  assert.equal(c.parseTalkAI(ok,'開館20年の水族館').length,4);
  assert.equal(c.parseTalkAI(ok,'水族館の記念日'),null);
  assert.equal(c.parseTalkAI('いい話ですね。','水族館'),null);
  assert.equal(c.parseTalkAI(ok+'\nハル：事故で死亡だって。','開館20年'),null);
+});
+
+const onDay=(c,i)=>c.setCast(new Date(2027,0,3+i));
+test('a different pair hosts every weekday, and the same weekday brings them back',()=>{
+ const c=load();
+ assert.equal(c.CASTS.length,7);
+ const names=c.CASTS.flatMap(x=>[x.haru.n,x.gen.n]);assert.equal(new Set(names).size,14);
+ for(let i=0;i<7;i++){
+  const today=onDay(c,i),next=c.CASTS[(i+1)%7];
+  assert.equal(today.day,'日月火水木金土'[i]+'曜');
+  assert.equal(onDay(c,i+7),today);
+  const voices=x=>[x.haru.v.style,x.gen.v.style];
+  assert.equal(new Set(voices(today)).size,2);
+  assert(!voices(today).some(v=>voices(next).includes(v)),today.day+' shares a voice with the next day');
+  for(const h of [today.haru,today.gen]){assert(h.v.style>=10000&&h.v.style<=10008);assert.equal(h.m,h.v.style<=10002,h.n);assert(h.p.length<=90);}
+ }
+});
+test('every line of every pair uses only that day\'s names',()=>{
+ const c=load();const names=c.CASTS.flatMap(x=>[x.haru.n,x.gen.n]);
+ for(let i=0;i<7;i++){
+  const today=onDay(c,i),others=names.filter(n=>n!==today.haru.n&&n!==today.gen.n);
+  const texts=[...c.NETA.map(x=>x[2]),...c.STORIES.map(x=>x[2]),...c.QUIZ.map(x=>x[3]),...c.ASK.map(x=>x[1]),...Object.values(c.TALK).flat(),...c.DAY_OUT,...c.DOJO_IN,...c.DOJO_OUT,...today.intro,...today.outro,...today.chats.map(x=>x[2])];
+  for(const t of texts)for(const l of c.script(t)){
+   for(const n of others)assert(!new RegExp(n+'(さん|です)').test(l.text),today.day+': '+l.text);
+   if(today.haru.m&&l.who==='haru')assert(!/私(?![^「]*」)/.test(l.text),l.text);
+  }
+  assert.match(c.dojoItem().title,new RegExp(today.gen.n));
+  for(const x of today.intro){assert.match(x,new RegExp('H:.*'+today.haru.n+'です'));assert.match(x,new RegExp('G:.*'+today.gen.n+'です'));}
+  const seen=new Set();for(let n=0;n<today.chats.length;n++){const t=c.chatItem();c.markUsed(...t.use);seen.add(t.title);assert(t.lines.length>=6)}
+  assert.equal(seen.size,today.chats.length);
+  const last=c.closingLines().at(-1).text;assert(last.includes(c.CASTS[(i+1)%7].haru.n)&&last.includes(c.CASTS[(i+1)%7].gen.n));
+ }
 });

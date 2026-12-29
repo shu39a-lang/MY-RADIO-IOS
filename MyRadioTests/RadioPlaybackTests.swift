@@ -184,7 +184,7 @@ final class RadioPlaybackTests: XCTestCase, WKNavigationDelegate, WKScriptMessag
     }
 
     func testBothHostsHaveNeuralVoices() async throws {
-        for style in [10007, 10000] {
+        for style in 10000...10008 {
             let line = try XCTUnwrap(NeuralVoice.Line(["text": "こんばんは。ラジオの時間です。", "style": style, "speed": 1.1]))
             let data: Data? = await withCheckedContinuation { done in
                 NeuralVoice.shared.synthesize(line) { done.resume(returning: $0) }
